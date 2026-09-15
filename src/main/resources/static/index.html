@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chess Coach • Deterministic Engine & Faithful Analysis</title>
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
+</head>
+<body>
+
+  <!-- Top Header Navigation -->
+  <header>
+    <div class="brand">
+      <svg class="brand-icon" viewBox="0 0 45 45">
+        <use href="#piece-N"></use>
+      </svg>
+      <div class="brand-title">
+        <span>CHESS COACH</span>
+        <span class="badge-tag">Deterministic</span>
+      </div>
+    </div>
+
+    <div class="game-meta-bar">
+      <span class="player-names"><span id="white-player-name">Paul Morphy</span> vs <span id="black-player-name">Duke Karl</span></span>
+      <span class="result-badge" id="game-result-badge">1-0</span>
+    </div>
+
+    <div class="header-actions">
+      <div class="engine-status-pill">
+        <span class="status-dot"></span>
+        <span id="engine-status-text">Stockfish 14.0.1 (3 workers)</span>
+      </div>
+      <button class="btn btn-primary" id="btn-open-modal">
+        <span>Analyze PGN</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Live SSE Streaming Progress Indicator -->
+  <div class="stream-progress-container">
+    <div class="stream-progress-bar" id="stream-progress-bar"></div>
+  </div>
+  <div class="stream-status-toast" id="stream-status-toast">
+    Initializing Stockfish analysis...
+  </div>
+
+  <!-- Main 3-Column Workspace -->
+  <main>
+    <!-- Left Column: Board & Eval Bar -->
+    <section class="left-col">
+      <div class="board-area">
+        <!-- Vertical Evaluation Bar -->
+        <div class="eval-bar-wrapper">
+          <div class="eval-bar-fill" id="eval-bar-fill"></div>
+          <span class="eval-bar-text white-text" id="eval-white-text">+0.00</span>
+          <span class="eval-bar-text black-text" id="eval-black-text"></span>
+        </div>
+
+        <!-- Chessboard + Arrow Overlay Layer -->
+        <div class="board-container">
+          <div class="board-grid" id="board-grid"></div>
+          <svg class="board-overlay" id="board-overlay" viewBox="0 0 800 800"></svg>
+        </div>
+      </div>
+
+      <!-- Playback Controls -->
+      <div class="controls-bar">
+        <div class="btn-group">
+          <button class="btn" id="btn-first" title="First Move (Home)">|&lt;&lt;</button>
+          <button class="btn" id="btn-prev" title="Previous Move (Left Arrow)">&lt;</button>
+          <button class="btn btn-primary" id="btn-play" title="Auto-Play (Space)">▶</button>
+          <button class="btn" id="btn-next" title="Next Move (Right Arrow)">&gt;</button>
+          <button class="btn" id="btn-last" title="Last Move (End)">&gt;&gt;|</button>
+          <button class="btn" id="btn-flip" title="Flip Board (F)">⟲</button>
+        </div>
+        <span class="key-hint">[← / →] Seek • [Space] Play • [F] Flip</span>
+      </div>
+    </section>
+
+    <!-- Center Column: Coach & Blunder Analysis Card -->
+    <section class="mid-col">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">
+            <span>Coach Review</span>
+          </div>
+          <div class="coach-badge" id="coach-status-badge">Engine Ready</div>
+        </div>
+
+        <!-- Move Metadata Grid -->
+        <div class="move-meta-grid">
+          <div class="meta-box">
+            <div class="meta-label">Move Played</div>
+            <div class="meta-value" id="coach-move-played">Starting Position</div>
+          </div>
+          <div class="meta-box">
+            <div class="meta-label">Evaluation Impact</div>
+            <div style="display: flex; align-items: center; justify-content: space-between;">
+              <span class="severity-pill sev-BEST" id="coach-severity-badge">BEST</span>
+              <span style="font-weight: 700; font-size: 0.9rem;" id="coach-loss-value">0 cp</span>
+            </div>
+          </div>
+          <div class="meta-box" style="grid-column: span 2;">
+            <div class="meta-label">Stockfish Top Recommendation</div>
+            <div class="meta-value" style="color: var(--accent-blue);" id="coach-best-move">—</div>
+          </div>
+        </div>
+
+        <!-- Tactical Motifs Section -->
+        <div style="margin-top: 6px;">
+          <div class="meta-label">Detected Tactical Motifs</div>
+          <div class="motifs-container" id="coach-motifs-container">
+            <!-- Dynamic motif badges -->
+          </div>
+        </div>
+
+        <!-- Coach Narrative Box -->
+        <div class="coach-box">
+          <div class="coach-header">
+            <span style="font-weight: 700; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted);">
+              Grounded Explanation
+            </span>
+          </div>
+          <p class="coach-text" id="coach-narrative-text">
+            Game loaded. Step through moves or click blunders on the chart to review tactical moments.
+          </p>
+        </div>
+
+        <!-- Blunder Quick Navigation -->
+        <div class="blunder-nav-bar">
+          <span style="font-size: 0.78rem; color: var(--text-muted);">Jump directly to critical errors:</span>
+          <button class="btn btn-primary" id="btn-next-blunder" style="font-size: 0.78rem; padding: 6px 12px;">
+            <span>Next Mistake →</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Advantage Graph & Notation Sheet -->
+    <section class="right-col">
+      <!-- Interactive SVG Evaluation Curve -->
+      <div class="card" style="padding: 12px;">
+        <div class="card-header" style="margin-bottom: 8px; padding-bottom: 6px;">
+          <div class="card-title" style="font-size: 0.85rem;">Evaluation Trajectory</div>
+          <span style="font-size: 0.7rem; color: var(--text-muted);">Click or drag to seek</span>
+        </div>
+        <div class="graph-container">
+          <svg class="eval-graph-svg" id="eval-graph-svg"></svg>
+        </div>
+      </div>
+
+      <!-- 2-Column Move Notation Sheet -->
+      <div class="card notation-card">
+        <div class="card-header" style="margin-bottom: 8px; padding-bottom: 6px;">
+          <div class="card-title" style="font-size: 0.85rem;">Game Score Sheet</div>
+          <span style="font-size: 0.7rem; color: var(--text-muted);">Click any move</span>
+        </div>
+        <div class="notation-table-wrapper">
+          <table class="notation-table">
+            <thead>
+              <tr>
+                <th style="width: 36px;">#</th>
+                <th>White</th>
+                <th>Black</th>
+              </tr>
+            </thead>
+            <tbody id="notation-tbody">
+              <!-- Dynamically populated rows -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- PGN Import Modal -->
+  <div class="modal-overlay" id="import-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 class="modal-title">Analyze Custom Game</h2>
+        <button class="close-btn" id="btn-close-modal">&times;</button>
+      </div>
+
+      <div class="modal-error-banner" id="modal-error"></div>
+
+      <div class="preset-btns">
+        <button class="btn" id="btn-load-opera-preset">Load Opera Game</button>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="pgn-input">Paste PGN Movetext</label>
+        <textarea class="pgn-textarea" id="pgn-input" placeholder="1. e4 e5 2. Nf3 Nc6..."></textarea>
+      </div>
+
+      <div class="form-group">
+        <div class="slider-row">
+          <label class="form-label" style="margin-bottom: 0;">Engine Depth:</label>
+          <input type="range" class="depth-slider" id="depth-slider" min="8" max="22" value="14" step="1">
+          <span style="font-weight: 700; width: 30px; text-align: right;" id="depth-display">14</span>
+        </div>
+        <span style="font-size: 0.75rem; color: var(--text-faint);">Depth 12–14 provides near-instant evaluation; 16–20 provides master-level analysis.</span>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+        <button class="btn btn-primary" id="btn-start-analysis" style="padding: 10px 20px;">
+          <span>Start Realtime Analysis</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts: Pieces vector defs, Board, Graph, App -->
+  <script src="js/pieces.js"></script>
+  <script src="js/board.js"></script>
+  <script src="js/graph.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

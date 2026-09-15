@@ -1,0 +1,35 @@
+engine:
+  # Ubuntu/Debian apt puts it here. macOS homebrew: /opt/homebrew/bin/stockfish
+  binary: ${STOCKFISH_PATH:/opt/homebrew/bin/stockfish}
+  # poolSize * hashMb is RAM you hold permanently. 3 * 256MB = 768MB.
+  pool-size: 3
+  hash-mb: 256
+  threads: 1
+
+anthropic:
+  api-key: ${ANTHROPIC_API_KEY:}
+
+spring:
+  application:
+    name: chess-coach
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: 8080
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.aashish.coach: DEBUG

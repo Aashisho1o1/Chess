@@ -1,0 +1,72 @@
+package com.aashish.coach;
+
+import com.aashish.coach.analysis.Motif;
+import com.aashish.coach.analysis.MoveFacts;
+import com.aashish.coach.analysis.Severity;
+import com.aashish.coach.coach.CoachVerifier;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CoachVerifierTest {
+
+  private CoachVerifier verifier;
+  private MoveFacts sampleFacts;
+
+  @BeforeEach
+  void setUp() {
+    verifier = new CoachVerifier();
+    sampleFacts =
+        new MoveFacts(
+            20,
+            "Black",
+            "cxb5",
+            "c6b5",
+            "r3kb1r/p2nqppp/5n2/1B2p1B1/4P3/1Q6/PPP2PPP/R3K2R b KQkq - 0 11",
+            "r3kb1r/p2nqppp/5n2/1b2p1B1/4P3/1Q6/PPP2PPP/R3K2R w KQkq - 0 12",
+            316,
+            503,
+            187,
+            Severity.MISTAKE,
+            "e7b4",
+            "Qb4+",
+            List.of("Qb4+", "Nc3", "Qxb3", "axb3"),
+            Set.of(Motif.HANGING_PIECE),
+            MoveFacts.GamePhase.MIDDLEGAME);
+  }
+
+  @Test
+  void validExplanationPassesVerification() {
+    String text = "Recapturing cxb5 loses tempo. Qb4+ forces Nc3, defending your position.";
+    CoachVerifier.Verdict verdict = verifier.verify(text, sampleFacts);
+    assertInstanceOf(CoachVerifier.Passed.class, verdict);
+  }
+
+  @Test
+  void citingHallucinatedMoveIsRejected() {
+    String text = "You should have played Nd5 instead.";
+    CoachVerifier.Verdict verdict = verifier.verify(text, sampleFacts);
+    assertInstanceOf(CoachVerifier.Rejected.class, verdict);
+    assertTrue(((CoachVerifier.Rejected) verdict).reason().contains("cited a move not in the engine line"));
+  }
+
+  @Test
+  void claimingAdvantageOnLossIsRejected() {
+    String text = "Playing cxb5 improves your position and wins material.";
+    CoachVerifier.Verdict verdict = verifier.verify(text, sampleFacts);
+    assertInstanceOf(CoachVerifier.Rejected.class, verdict);
+    assertTrue(((CoachVerifier.Rejected) verdict).reason().contains("claims the move helped"));
+  }
+
+  @Test
+  void claimingUndetectedMotifIsRejected() {
+    String text = "This move falls for a fork by White.";
+    CoachVerifier.Verdict verdict = verifier.verify(text, sampleFacts);
+    assertInstanceOf(CoachVerifier.Rejected.class, verdict);
+    assertTrue(((CoachVerifier.Rejected) verdict).reason().contains("claimed motif FORK that was not detected"));
+  }
+}
