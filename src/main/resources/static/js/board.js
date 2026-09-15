@@ -10,6 +10,8 @@ class ChessBoard {
     this.squares = new Map(); // "e4" -> DOM element
     this.currentFen = null;
     this.lastMove = null;
+    this.lastSeverity = null;
+    this.lastSan = null;
     this.audioCtx = null;
 
     this.initBoardDom();
@@ -111,18 +113,25 @@ class ChessBoard {
     this.flipped = !this.flipped;
     this.initBoardDom();
     if (this.currentFen) {
-      this.setPosition(this.currentFen, this.lastMove, false);
+      // Severity and SAN must be replayed too, or flipping the board silently
+      // drops the blunder highlight on the square you flipped to look at.
+      this.setPosition(this.currentFen, this.lastMove, false, this.lastSeverity, this.lastSan);
     }
   }
 
-  setPosition(fen, lastMoveUci = null, playAudio = false, severity = null) {
+  setPosition(fen, lastMoveUci = null, playAudio = false, severity = null, san = null) {
     if (!fen) return;
-    this.currentFen = fen;
-    this.lastMove = lastMoveUci;
 
     // Parse FEN piece placement
     const placement = fen.split(' ')[0];
     const rows = placement.split('/');
+    if (rows.length !== 8) return; // malformed FEN: leave the last good position up
+
+    this.currentFen = fen;
+    this.lastMove = lastMoveUci;
+    this.lastSeverity = severity;
+    this.lastSan = san;
+
     const boardState = {};
 
     for (let r = 0; r < 8; r++) {
@@ -153,8 +162,13 @@ class ChessBoard {
       sqEl.classList.remove('last-move-from', 'last-move-to', 'blunder-sq');
     });
 
+    // Captures are read off the SAN, which marks every one of them with an 'x'
+    // -- en passant included. Testing the destination square of the board AFTER
+    // the move is always true (the mover's own piece is standing there), so the
+    // capture sound played on every single move and the quiet sound was dead code.
+    const isCapture = typeof san === 'string' && san.indexOf('x') !== -1;
+
     // Highlight last move
-    let isCapture = false;
     if (lastMoveUci && lastMoveUci.length >= 4) {
       const from = lastMoveUci.slice(0, 2);
       const to = lastMoveUci.slice(2, 4);
@@ -164,15 +178,14 @@ class ChessBoard {
       if (fromEl) fromEl.classList.add('last-move-from');
       if (toEl) {
         toEl.classList.add('last-move-to');
-        if (severity === 'MISTAKE' || severity === 'BLUNDER' || severity === 'ALLOWS_MATE') {
+        if (isCoachable(severity)) {
           toEl.classList.add('blunder-sq');
         }
       }
-      if (boardState[to]) isCapture = true;
     }
 
     if (playAudio) {
-      if (severity === 'MISTAKE' || severity === 'BLUNDER' || severity === 'ALLOWS_MATE') {
+      if (isCoachable(severity)) {
         this.playSound('blunder');
       } else if (isCapture) {
         this.playSound('capture');

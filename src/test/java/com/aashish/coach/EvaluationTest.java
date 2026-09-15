@@ -37,9 +37,48 @@ class EvaluationTest {
 
   @Test
   void allowingMateIsNotJustABigNumber() {
-    Severity s = Severity.classify(99034, false, false, true);
+    // No mate before; after the move the mover is mated in 2.
+    Severity s = Severity.classify(99034, false, null, -2);
     assertEquals(Severity.ALLOWS_MATE, s);
     assertNotEquals(Severity.BLUNDER, s);
+  }
+
+  @Test
+  void escapingAMateIsNotAMissedMate() {
+    // The mover was being mated in 3 and found a move that survives at -6.00.
+    // A sign-blind "wasMate && !nowMate" test calls this MISSED_MATE and sends
+    // the best defensive move in the game to the coach as an error.
+    assertEquals(Severity.GOOD, Severity.classify(-200, false, -3, null));
+  }
+
+  @Test
+  void throwingAwayAMateIsAMissedMate() {
+    assertEquals(Severity.MISSED_MATE, Severity.classify(500, false, 4, null));
+  }
+
+  @Test
+  void aSlowerMateIsStillAMate() {
+    // mate in 2 -> mate in 5 is a 300cp "loss" on the unified axis. Banding it
+    // reports a forced win as a BLUNDER.
+    Severity s = Severity.classify(300, false, 2, 5);
+    assertEquals(Severity.GOOD, s);
+    assertNotEquals(Severity.BLUNDER, s);
+  }
+
+  @Test
+  void creatingAMateIsNotAnError() {
+    assertEquals(Severity.GOOD, Severity.classify(-900, false, null, 3));
+  }
+
+  @Test
+  void bestMoveInALostPositionIsNotBlamedForTheMate() {
+    // Every legal move allows mate here. The engine's own choice is not an error.
+    assertEquals(Severity.BEST, Severity.classify(0, true, null, -1));
+  }
+
+  @Test
+  void stillBeingMatedIsNotANewBlunder() {
+    assertEquals(Severity.GOOD, Severity.classify(100, false, -5, -3));
   }
 
   @Test
@@ -51,12 +90,12 @@ class EvaluationTest {
 
   @Test
   void severityBandsAreCalibrated() {
-    assertEquals(Severity.MISTAKE, Severity.classify(187, false, false, false));
-    assertEquals(Severity.BLUNDER, Severity.classify(350, false, false, false));
-    assertEquals(Severity.INACCURACY, Severity.classify(65, false, false, false));
-    assertEquals(Severity.IMPRECISE, Severity.classify(25, false, false, false));
-    assertEquals(Severity.GOOD, Severity.classify(10, false, false, false));
-    assertEquals(Severity.BEST, Severity.classify(0, true, false, false));
+    assertEquals(Severity.MISTAKE, Severity.classify(187, false, null, null));
+    assertEquals(Severity.BLUNDER, Severity.classify(350, false, null, null));
+    assertEquals(Severity.INACCURACY, Severity.classify(65, false, null, null));
+    assertEquals(Severity.IMPRECISE, Severity.classify(25, false, null, null));
+    assertEquals(Severity.GOOD, Severity.classify(10, false, null, null));
+    assertEquals(Severity.BEST, Severity.classify(0, true, null, null));
   }
 
   @Test

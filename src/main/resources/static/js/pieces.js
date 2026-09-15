@@ -110,5 +110,8 @@
       </g>
     </defs>
   </svg>`;
-  document.head.insertAdjacentHTML('afterbegin', svgDefs);
+  // Into <body>, not <head>. An <svg> element is not valid head content; the
+  // parser is lenient about it today, but the symbols every piece on the board
+  // resolves through should not depend on that leniency.
+  document.body.insertAdjacentHTML('afterbegin', svgDefs);
 })();

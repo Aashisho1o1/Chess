@@ -59,6 +59,29 @@ A production-grade chess analysis and coaching service built with **Java 21**, *
 
 ---
 
+## Streaming API
+
+`EventSource` can only issue a GET, and a PGN in a query string dies against
+Tomcat's 8KB header limit. Hand the PGN over by POST, then stream against the
+one-shot id it returns:
+
+```bash
+SID=$(curl -s -X POST localhost:8080/api/v1/analyse/session \
+  -H 'Content-Type: application/json' \
+  -d '{"pgn":"1.e4 e5 2.Nf3","depth":14}' | jq -r .session)
+
+curl -N "localhost:8080/api/v1/analyse/stream?session=$SID"
+```
+
+Session ids are single-use and expire after five minutes. Closing the stream
+aborts the analysis rather than leaving an engine searching for nobody.
+
+Engine state is published on `/actuator/health` under `enginePool`
+(`engines`, `available`, `restarts`, `degraded`), which is what the UI status
+pill reads.
+
+---
+
 ## The Three Critical Bugs Solved
 
 1. **Perspective Normalization**:
@@ -75,6 +98,28 @@ A production-grade chess analysis and coaching service built with **Java 21**, *
    - Checkmated or stalemated positions have no legal moves. Stockfish returns `bestmove (none)` and emits no score.
    - Unconditionally evaluating terminal positions treats them as $0.00$ or missing, flagging mating moves as $99,000$+ centipawn disasters.
    - **Fix**: Detect `bestmove (none)` as terminal and gracefully report game conclusion.
+
+4. **A Mate Score Is a Distance, Not Material** (the corollary that bit twice):
+   - Rule 2 unifies the axis; it does not make the unified value a quantity of
+     pawns. Mate-in-2 becoming mate-in-5 is a 300cp "loss" that is not a loss.
+   - A sign-blind `wasMate && !nowMate` test also reports *escaping* a forced
+     mate as `MISSED_MATE` -- the best defensive move in the game, filed as an error.
+   - **Fix**: `Severity.classify` takes signed mate distances from the MOVER's
+     point of view and never bands a position that carries a mate score.
+
+5. **One Notation, End to End**:
+   - The principal variation was stored in UCI and narrated in SAN, so the
+     faithfulness gate compared `g1f3` against `Nf3` by substring. Substrings
+     pass nearly everything (`e2e4` contains `e4`) while rejecting honest SAN.
+   - **Fix**: `PgnAnalysisService` converts the PV to SAN against the position it
+     belongs to; `CoachVerifier` matches exactly.
+
+### Depth is part of the answer
+
+Classification is only as sharp as the search. At depth 12 Stockfish scores the
+position after Morphy's 15.Bxd7+ at `cp -67` and the move is reported as a
+blunder; at depth 16 the same position is `cp -753` and it is not. Use depth 16+
+for tactical games -- the shallow default is for responsiveness, not verdicts.
 
 ---
 
@@ -101,14 +146,14 @@ mvn spring-boot:run
 
 ### 4. Smoke Test (Opera Game)
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/analyse \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "pgn": "1.e4 e5 2.Nf3 d6 3.d4 Bg4 4.dxe5 Bxf3 5.Qxf3 dxe5 6.Bc4 Nf6 7.Qb3 Qe7 8.Nc3 c6 9.Bg5 b5 10.Nxb5 cxb5 11.Bxb5+ Nbd7 12.O-O-O Rd8 13.Rxd7 Rxd7 14.Rd1 Qe6 15.Bxd7+ Nxd7 16.Qb8+ Nxb8 17.Rd8# 1-0",
-    "depth": 16,
-    "rating": 1200
-  }' | jq
+./smoke_test.sh          # asserts; exits non-zero when the server is wrong
+DEPTH=12 ./smoke_test.sh # faster, looser verdicts
 ```
+
+It checks engine health, replays the Opera game, and asserts the things that
+have actually broken before: castling is not reported as losing castling, the
+mating move is not a mistake, principal variations are SAN, every coached move
+carries an explanation, and out-of-range input is rejected with a 400.
 
 ---
 

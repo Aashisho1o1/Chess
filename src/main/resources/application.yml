@@ -1,10 +1,18 @@
 engine:
-  # Ubuntu/Debian apt puts it here. macOS homebrew: /opt/homebrew/bin/stockfish
-  binary: ${STOCKFISH_PATH:/opt/homebrew/bin/stockfish}
+  # Resolved on PATH by default, which covers macOS homebrew and most installs.
+  # Ubuntu/Debian apt puts it at /usr/games/stockfish, which is often NOT on a
+  # service's PATH -- set STOCKFISH_PATH there. This default is kept identical
+  # to the @Value fallback in EnginePool so there is exactly one answer to
+  # "where does it look?"; they used to disagree, making the fallback dead code.
+  binary: ${STOCKFISH_PATH:stockfish}
   # poolSize * hashMb is RAM you hold permanently. 3 * 256MB = 768MB.
   pool-size: 3
   hash-mb: 256
   threads: 1
+  # Concurrent analyses allowed in flight. Each one occupies the engine pool
+  # for minutes, so this is the throttle that keeps an open endpoint from
+  # becoming a CPU exhaustion primitive.
+  max-concurrent-analyses: 4
 
 anthropic:
   api-key: ${ANTHROPIC_API_KEY:}

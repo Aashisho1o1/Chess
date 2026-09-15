@@ -490,6 +490,20 @@ main {
   border: 1px solid rgba(239, 68, 68, 0.3);
 }
 
+/* MISSED_MATE is coachable on the server and had no style here, so the pill
+   rendered as unstyled text for exactly the moves most worth looking at. */
+.sev-MISSED_MATE {
+  background: rgba(220, 38, 38, 0.15);
+  color: var(--sev-mate);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+}
+
+.sev-GOOD, .sev-IMPRECISE {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--text-muted);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
 /* Tactical Motifs */
 .motifs-container {
   display: flex;

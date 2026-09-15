@@ -71,9 +71,23 @@ public class UciEngine implements AutoCloseable {
     throw new IOException("engine " + id + " timed out waiting for " + token);
   }
 
-  /** Analyse a FEN to a fixed depth. */
-  public Evaluation analyse(String fen, int depth, Duration timeout) throws IOException {
-    send("position fen " + fen);
+  /**
+   * Analyse a position to a fixed depth.
+   *
+   * movesUci is the line played to reach the position from fen, and it is not
+   * optional decoration: a bare "position fen X" gives the engine no history,
+   * so it cannot see threefold repetition or the fifty-move rule and will
+   * happily evaluate a drawn perpetual as a winning attack. Pass the whole
+   * game; the engine needs it to apply its own draw rules.
+   */
+  public Evaluation analyse(String fen, List<String> movesUci, int depth, Duration timeout)
+      throws IOException {
+    StringBuilder position = new StringBuilder("position fen ").append(fen);
+    if (movesUci != null && !movesUci.isEmpty()) {
+      position.append(" moves");
+      for (String m : movesUci) position.append(' ').append(m);
+    }
+    send(position.toString());
     send("go depth " + depth);
 
     Integer cp = null, mate = null;

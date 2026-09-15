@@ -60,7 +60,7 @@ class EvalGraph {
 
     const mid = this.height / 2;
 
-    // Gradient definitions
+    // Gradient definitions, plus the clips that make blackGrad reachable.
     const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
     defs.innerHTML = `
       <linearGradient id="whiteGrad" x1="0" y1="0" x2="0" y2="1">
@@ -71,6 +71,12 @@ class EvalGraph {
         <stop offset="0%" stop-color="#ef4444" stop-opacity="0.0"/>
         <stop offset="100%" stop-color="#ef4444" stop-opacity="0.35"/>
       </linearGradient>
+      <clipPath id="clipAboveMid">
+        <rect x="0" y="0" width="${this.width}" height="${mid}"/>
+      </clipPath>
+      <clipPath id="clipBelowMid">
+        <rect x="0" y="${mid}" width="${this.width}" height="${this.height - mid}"/>
+      </clipPath>
     `;
     this.svg.appendChild(defs);
 
@@ -110,12 +116,21 @@ class EvalGraph {
       pathD += ` L ${points[i].x} ${points[i].y}`;
     }
 
-    // Area fill
+    // Area fill, in two halves. A single path filled with whiteGrad painted
+    // Black's winning stretches in White's colour and left blackGrad defined
+    // but never referenced -- the chart said "White is better" on both sides of
+    // the equality line.
     const areaD = `${pathD} L ${this.width} ${mid} L 0 ${mid} Z`;
-    const areaPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    areaPath.setAttribute('d', areaD);
-    areaPath.setAttribute('fill', 'url(#whiteGrad)');
-    this.svg.appendChild(areaPath);
+    [
+      { clip: 'clipAboveMid', fill: 'url(#whiteGrad)' },
+      { clip: 'clipBelowMid', fill: 'url(#blackGrad)' },
+    ].forEach((half) => {
+      const areaPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      areaPath.setAttribute('d', areaD);
+      areaPath.setAttribute('fill', half.fill);
+      areaPath.setAttribute('clip-path', `url(#${half.clip})`);
+      this.svg.appendChild(areaPath);
+    });
 
     // Main curve stroke
     const curve = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -126,15 +141,17 @@ class EvalGraph {
     curve.setAttribute('stroke-linecap', 'round');
     this.svg.appendChild(curve);
 
-    // Render Blunder & Mistake Markers
+    // Render Blunder & Mistake Markers. Colour and radius come from the shared
+    // severity table, so MISSED_MATE is marked here exactly as the server
+    // considers it coachable.
     points.forEach((pt, idx) => {
       const sev = pt.ply.severity;
-      if (sev === 'MISTAKE' || sev === 'BLUNDER' || sev === 'ALLOWS_MATE') {
+      if (isCoachable(sev)) {
         const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
         circle.setAttribute('cx', pt.x);
         circle.setAttribute('cy', pt.y);
-        circle.setAttribute('r', sev === 'ALLOWS_MATE' ? '5.5' : (sev === 'BLUNDER' ? '5' : '4'));
-        circle.setAttribute('fill', sev === 'ALLOWS_MATE' ? '#dc2626' : (sev === 'BLUNDER' ? '#ef4444' : '#f97316'));
+        circle.setAttribute('r', String(severityRadius(sev)));
+        circle.setAttribute('fill', severityColor(sev));
         circle.setAttribute('stroke', '#ffffff');
         circle.setAttribute('stroke-width', '1.5');
         circle.setAttribute('class', 'blunder-marker');

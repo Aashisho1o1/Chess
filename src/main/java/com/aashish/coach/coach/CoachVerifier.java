@@ -12,6 +12,14 @@ import java.util.regex.*;
  * is read back against the source of truth before a human ever sees it.
  *
  * Three checks, in order of how badly they burn trust when they fail.
+ *
+ * THE CHECK MUST BE EXACT. A substring test ("is this token contained in any
+ * known move?") passes almost everything -- the UCI move e2e4 contains "e4",
+ * "2e4", "e2" -- so the gate reports success while letting invented moves
+ * through. It also rejects honest text, because a model writing SAN can never
+ * be a substring of a UCI line. Both failure modes have the same root cause:
+ * comparing two notations. MoveFacts now carries its principal variation in
+ * SAN, so everything here compares like with like.
  */
 @Component
 public class CoachVerifier {
@@ -22,9 +30,13 @@ public class CoachVerifier {
 
   public record Rejected(String reason) implements Verdict {}
 
-  // SAN-ish move tokens: Nf3, exd5, O-O, Qxh7+, e8=Q#
+  // SAN-ish move tokens: Nf3, exd5, O-O, Qxh7+, e8=Q#. Castling is accepted
+  // with zeros as well as letters, because models write it both ways.
   private static final Pattern MOVE_TOKEN =
-      Pattern.compile("\\b(O-O(?:-O)?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?)\\b");
+      Pattern.compile(
+          "\\b([0O]-[0O](?:-[0O])?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?)\\b");
+
+  private static final Pattern SQUARE = Pattern.compile("[a-h][1-8]");
 
   private static final Pattern IMPROVEMENT =
       Pattern.compile(
@@ -34,31 +46,36 @@ public class CoachVerifier {
   public Verdict verify(String coaching, MoveFacts facts) {
     if (coaching == null || coaching.isBlank()) return new Rejected("empty response");
 
-    // 1. Every move cited must exist in the established facts.
-    Set<String> allowed = new HashSet<>(facts.principalVariation());
-    allowed.add(facts.engineBestSan());
-    allowed.add(facts.engineBestUci());
-    allowed.add(facts.sanPlayed());
-    allowed.add(facts.uciPlayed());
+    // 1. Every move and square cited must appear in the established facts.
+    Set<String> allowed = allowedTokens(facts);
 
     Matcher m = MOVE_TOKEN.matcher(coaching);
     while (m.find()) {
-      String tok = m.group(1);
+      String raw = m.group(1);
+      String tok = normalize(raw);
       if (tok.length() < 2) continue;
-      boolean known =
-          allowed.stream()
-              .anyMatch(
-                  a ->
-                      a != null
-                          && (a.equalsIgnoreCase(tok)
-                              || a.toLowerCase().contains(tok.toLowerCase())));
-      if (!known) return new Rejected("cited a move not in the engine line: " + tok);
+      if (!allowed.contains(tok))
+        return new Rejected("cited a move not in the engine line: " + raw);
     }
 
-    // 2. The direction of the claim must match the arithmetic.
-    if (facts.lossCp() > 0 && IMPROVEMENT.matcher(coaching).find())
-      return new Rejected(
-          "claims the move helped; engine measured a loss of " + facts.lossCp() + "cp");
+    // 2. The direction of the claim must match the arithmetic. Scoped per
+    // sentence: "Qb4+ is stronger" is a true statement ABOUT THE ENGINE'S MOVE
+    // and rejecting it -- as a whole-text keyword scan does -- throws away
+    // correct coaching. Only praise that is not attached to the engine's own
+    // recommendation contradicts a measured loss.
+    if (facts.lossCp() > 0) {
+      String best = normalize(facts.engineBestSan());
+      String bestUci = normalize(facts.engineBestUci());
+      for (String sentence : coaching.split("(?<=[.!?])\\s+")) {
+        if (!IMPROVEMENT.matcher(sentence).find()) continue;
+        boolean aboutEngineMove =
+            (best != null && !best.isBlank() && sentence.contains(best))
+                || (bestUci != null && !bestUci.isBlank() && sentence.contains(bestUci));
+        if (!aboutEngineMove)
+          return new Rejected(
+              "claims the move helped; engine measured a loss of " + facts.lossCp() + "cp");
+      }
+    }
 
     // 3. Named motifs must have been detected, not imagined.
     for (Motif candidate : Motif.values()) {
@@ -68,5 +85,36 @@ public class CoachVerifier {
     }
 
     return new Passed();
+  }
+
+  /**
+   * Every move the engine established, plus the individual squares those moves
+   * touch -- so "the b4 square" passes when Qb4 is in the line, and invents
+   * nothing when it is not.
+   */
+  private static Set<String> allowedTokens(MoveFacts facts) {
+    Set<String> allowed = new HashSet<>();
+    List<String> sources = new ArrayList<>(facts.principalVariation());
+    sources.add(facts.engineBestSan());
+    sources.add(facts.engineBestUci());
+    sources.add(facts.sanPlayed());
+    sources.add(facts.uciPlayed());
+
+    for (String source : sources) {
+      if (source == null || source.isBlank()) continue;
+      String token = normalize(source);
+      allowed.add(token);
+      Matcher sq = SQUARE.matcher(token);
+      while (sq.find()) allowed.add(sq.group());
+    }
+    return allowed;
+  }
+
+  /** Drop check/mate/annotation suffixes and spell castling with letters. */
+  private static String normalize(String token) {
+    if (token == null) return "";
+    String t = token.trim().replaceAll("[+#!?]+$", "");
+    if (t.startsWith("0-0") || t.startsWith("O-O")) t = t.replace('0', 'O');
+    return t;
   }
 }

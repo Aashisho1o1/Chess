@@ -153,18 +153,31 @@ class App {
   }
 
   async checkEngineHealth() {
+    // Report what the pool actually says. The previous version fetched health,
+    // discarded the body, and printed a hardcoded engine version and worker
+    // count -- so a dead pool still advertised three live workers.
+    const el = document.getElementById('engine-status-text');
     try {
       const res = await fetch('/actuator/health');
-      if (res.ok) {
-        const data = await res.json();
-        document.getElementById('engine-status-text').textContent = 'Stockfish 14.0.1 (3 workers active)';
+      const data = await res.json();
+      const pool = data.components && data.components.enginePool;
+      const d = pool && pool.details;
+      if (!d) {
+        el.textContent = res.ok ? 'Engine ready' : 'Engine unavailable';
+        return;
+      }
+      if (!d.engines) {
+        el.textContent = 'Engine unavailable';
+      } else {
+        el.textContent =
+          `Stockfish • ${d.available}/${d.engines} workers free${d.degraded ? ' (degraded)' : ''}`;
       }
     } catch (_) {
-      document.getElementById('engine-status-text').textContent = 'Engine Standby';
+      el.textContent = 'Engine standby';
     }
   }
 
-  startAnalysis(pgn, depth = 14) {
+  async startAnalysis(pgn, depth = 14) {
     if (this.autoplayTimer) this.stopAutoplay();
     if (this.eventSource) {
       this.eventSource.close();
@@ -179,8 +192,31 @@ class App {
     this.progressToast.style.display = 'block';
     this.progressToast.textContent = `Connecting to Stockfish engine (Depth ${depth})...`;
 
-    const url = `/api/v1/analyse/stream?depth=${depth}&pgn=${encodeURIComponent(pgn)}`;
-    this.eventSource = new EventSource(url);
+    // Hand the PGN over by POST and stream against the id it returns.
+    // EventSource can only GET, and a real annotated game in a query string
+    // exceeds the server's 8KB header limit long before the 100KB the API
+    // accepts -- the request failed before any analysis was attempted.
+    let session;
+    try {
+      const res = await fetch('/api/v1/analyse/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pgn, depth, rating: 1200, coaching: true }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.failAnalysis(body.message || `Could not start analysis (HTTP ${res.status}).`);
+        return;
+      }
+      session = body.session;
+    } catch (_) {
+      this.failAnalysis('Could not reach the analysis service.');
+      return;
+    }
+
+    this.eventSource = new EventSource(
+      `/api/v1/analyse/stream?session=${encodeURIComponent(session)}`
+    );
 
     this.eventSource.addEventListener('init', (e) => {
       const data = JSON.parse(e.data);
@@ -202,7 +238,7 @@ class App {
       const plyDto = JSON.parse(e.data);
       this.plies.push(plyDto);
 
-      if (plyDto.coaching && (plyDto.severity === 'MISTAKE' || plyDto.severity === 'BLUNDER' || plyDto.severity === 'ALLOWS_MATE')) {
+      if (isCoachable(plyDto.severity)) {
         this.blunderIndices.push(plyDto.ply);
       }
 
@@ -239,14 +275,32 @@ class App {
       }
     });
 
-    this.eventSource.addEventListener('error', () => {
-      this.progressToast.textContent = 'Engine analysis connection failed.';
-      this.progressBar.style.width = '0%';
-      if (this.eventSource) {
-        this.eventSource.close();
-        this.eventSource = null;
+    // This one listener receives BOTH the server's named "error" event (which
+    // carries a message) and EventSource's own transport error (which does
+    // not). Ignoring e.data meant every server-side failure -- bad PGN, engine
+    // down, at capacity -- was reported as a generic connection problem.
+    this.eventSource.addEventListener('error', (e) => {
+      let message = 'Engine analysis connection failed.';
+      if (e && typeof e.data === 'string' && e.data) {
+        try {
+          const payload = JSON.parse(e.data);
+          if (payload && payload.message) message = payload.message;
+        } catch (_) {
+          message = e.data;
+        }
       }
+      this.failAnalysis(message);
     });
+  }
+
+  failAnalysis(message) {
+    this.progressToast.style.display = 'block';
+    this.progressToast.textContent = message;
+    this.progressBar.style.width = '0%';
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
   }
 
   initNotationRows(totalPlies) {
@@ -273,10 +327,7 @@ class App {
     span.className = 'move-cell';
     span.dataset.ply = plyDto.ply;
 
-    let dotColor = null;
-    if (plyDto.severity === 'MISTAKE') dotColor = 'var(--sev-mistake)';
-    else if (plyDto.severity === 'BLUNDER' || plyDto.severity === 'ALLOWS_MATE') dotColor = 'var(--sev-blunder)';
-    else if (plyDto.severity === 'INACCURACY') dotColor = 'var(--sev-inaccuracy)';
+    const dotColor = severityColor(plyDto.severity);
 
     span.innerHTML = `
       <span>${plyDto.san}</span>
@@ -296,7 +347,7 @@ class App {
     const p = this.plies[plyIdx];
 
     // 1. Board state
-    this.board.setPosition(p.fenAfter, p.uci, playSound, p.severity);
+    this.board.setPosition(p.fenAfter, p.uci, playSound, p.severity, p.san);
     this.updateArrows();
 
     // 2. Eval bar
@@ -374,7 +425,7 @@ class App {
     this.coachSeverityBadge.textContent = p.severity;
     this.coachSeverityBadge.className = `severity-pill sev-${p.severity}`;
 
-    this.coachLossValue.textContent = p.lossCp > 0 ? `-${p.lossCp} cp` : '0 cp';
+    this.coachLossValue.textContent = formatLoss(p.lossCp);
     this.coachBestMove.textContent = p.bestSan || p.bestUci || '—';
 
     // Motifs

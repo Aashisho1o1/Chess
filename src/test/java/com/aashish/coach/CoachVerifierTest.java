@@ -63,6 +63,34 @@ class CoachVerifierTest {
   }
 
   @Test
+  void praisingTheEnginesOwnMoveIsNotAContradiction() {
+    // "Qb4+ is stronger" is TRUE on a 187cp loss. A whole-text keyword scan
+    // rejects it and throws away correct coaching.
+    String text = "cxb5 drops the initiative. Qb4+ is stronger, meeting Nc3 with Qxb3.";
+    assertInstanceOf(CoachVerifier.Passed.class, verifier.verify(text, sampleFacts));
+  }
+
+  @Test
+  void aSquareNotInTheEngineLineIsRejected() {
+    // Substring matching passed almost anything: the UCI move e7b4 "contains"
+    // b4, 7b4, e7 -- so invented squares read as cited facts.
+    String text = "The knight belongs on f5 here.";
+    assertInstanceOf(CoachVerifier.Rejected.class, verifier.verify(text, sampleFacts));
+  }
+
+  @Test
+  void squaresThatAreInTheEngineLineAreAccepted() {
+    String text = "Qb4+ hits b3 first, and after Nc3 the b3 square collapses.";
+    assertInstanceOf(CoachVerifier.Passed.class, verifier.verify(text, sampleFacts));
+  }
+
+  @Test
+  void checkSuffixesDoNotBreakMatching() {
+    String text = "Qb4 was available, as was Qxb3.";
+    assertInstanceOf(CoachVerifier.Passed.class, verifier.verify(text, sampleFacts));
+  }
+
+  @Test
   void claimingUndetectedMotifIsRejected() {
     String text = "This move falls for a fork by White.";
     CoachVerifier.Verdict verdict = verifier.verify(text, sampleFacts);
