@@ -1,3 +1,10 @@
+/** Create an SVG element with attributes. Also used by graph.js (loaded after this file). */
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+  return el;
+}
+
 /**
  * Ultra-responsive ChessBoard renderer using pre-allocated DOM pool.
  * No DOM recreation during move scrubbing; O(1) attribute flips.
@@ -82,11 +89,8 @@ class ChessBoard {
         sq.dataset.rank = rank;
 
         // Vector piece carrier
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('class', 'piece-svg');
-        svg.setAttribute('viewBox', '0 0 45 45');
-        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        svg.appendChild(use);
+        const svg = svgEl('svg', { class: 'piece-svg', viewBox: '0 0 45 45' });
+        svg.appendChild(svgEl('use'));
         sq.appendChild(svg);
 
         // Coordinate labels
@@ -216,64 +220,33 @@ class ChessBoard {
     }
   }
 
-  drawArrow(uciMove, type = 'best') {
-    if (!this.overlayEl || !uciMove || uciMove.length < 4) return;
-    const from = uciMove.slice(0, 2);
-    const to = uciMove.slice(2, 4);
-
-    const p1 = this.getSquareCoordinates(from);
-    const p2 = this.getSquareCoordinates(to);
-    if (!p1 || !p2) return;
-
+  /** The engine's best move as a green arrow on the 800x800 overlay. */
+  drawArrow(uciMove) {
+    const p1 = this.getSquareCoordinates(uciMove.slice(0, 2));
+    const p2 = this.getSquareCoordinates(uciMove.slice(2, 4));
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 10) return;
+    const color = '#10b981';
 
-    const color = type === 'best' ? '#10b981' : (type === 'blunder' ? '#ef4444' : '#f59e0b');
-    const opacity = type === 'best' ? '0.85' : '0.75';
-
-    // Shorten arrow slightly so arrowhead lands cleanly inside target square
-    const shortenHead = 28;
-    const shortenTail = 16;
-    const startX = p1.x + (dx / dist) * shortenTail;
-    const startY = p1.y + (dy / dist) * shortenTail;
-    const endX = p2.x - (dx / dist) * shortenHead;
-    const endY = p2.y - (dy / dist) * shortenHead;
-
-    const markerId = `arrowhead-${type}`;
-
-    // Ensure marker definition exists
-    if (!this.overlayEl.querySelector(`#${markerId}`)) {
-      const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
-      const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
-      marker.setAttribute('id', markerId);
-      marker.setAttribute('viewBox', '0 0 10 10');
-      marker.setAttribute('refX', '6');
-      marker.setAttribute('refY', '5');
-      marker.setAttribute('markerWidth', '6');
-      marker.setAttribute('markerHeight', '6');
-      marker.setAttribute('orient', 'auto-start-reverse');
-
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', 'M 0 1 L 8 5 L 0 9 z');
-      path.setAttribute('fill', color);
-      marker.appendChild(path);
+    if (!this.overlayEl.querySelector('#arrowhead')) {
+      const marker = svgEl('marker', {
+        id: 'arrowhead', viewBox: '0 0 10 10', refX: 6, refY: 5,
+        markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
+      });
+      marker.appendChild(svgEl('path', { d: 'M 0 1 L 8 5 L 0 9 z', fill: color }));
+      const defs = svgEl('defs');
       defs.appendChild(marker);
       this.overlayEl.appendChild(defs);
     }
 
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', startX);
-    line.setAttribute('y1', startY);
-    line.setAttribute('x2', endX);
-    line.setAttribute('y2', endY);
-    line.setAttribute('stroke', color);
-    line.setAttribute('stroke-width', '14');
-    line.setAttribute('stroke-linecap', 'round');
-    line.setAttribute('stroke-opacity', opacity);
-    line.setAttribute('marker-end', `url(#${markerId})`);
-
-    this.overlayEl.appendChild(line);
+    // Shorten both ends so the arrowhead lands cleanly inside the target square.
+    const tail = 16, head = 28;
+    this.overlayEl.appendChild(svgEl('line', {
+      x1: p1.x + (dx / dist) * tail, y1: p1.y + (dy / dist) * tail,
+      x2: p2.x - (dx / dist) * head, y2: p2.y - (dy / dist) * head,
+      stroke: color, 'stroke-width': 14, 'stroke-linecap': 'round',
+      'stroke-opacity': 0.85, 'marker-end': 'url(#arrowhead)',
+    }));
   }
 }

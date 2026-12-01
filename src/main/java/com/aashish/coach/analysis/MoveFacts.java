@@ -23,53 +23,15 @@ public record MoveFacts(
     Severity severity,
     String engineBestUci,
     String engineBestSan,
-    List<String> principalVariation, // the refutation, from the engine
+    List<String> principalVariation, // SAN: the engine's best line, starting with engineBestSan
+    List<String> refutation, // SAN: the opponent's best reply line after the move played
     Set<Motif> motifs, // detected, never invented
     GamePhase phase,
-    boolean terminal) {
-
-  public MoveFacts(
-      int ply,
-      String mover,
-      String sanPlayed,
-      String uciPlayed,
-      String fenBefore,
-      String fenAfter,
-      int evalBeforeWhiteCp,
-      int evalAfterWhiteCp,
-      int lossCp,
-      Severity severity,
-      String engineBestUci,
-      String engineBestSan,
-      List<String> principalVariation,
-      Set<Motif> motifs,
-      GamePhase phase) {
-    this(
-        ply,
-        mover,
-        sanPlayed,
-        uciPlayed,
-        fenBefore,
-        fenAfter,
-        evalBeforeWhiteCp,
-        evalAfterWhiteCp,
-        lossCp,
-        severity,
-        engineBestUci,
-        engineBestSan,
-        principalVariation,
-        motifs,
-        phase,
-        false);
-  }
+    boolean terminal) { // no legal moves after this move: checkmate or stalemate
 
   public enum GamePhase {
     OPENING,
     MIDDLEGAME,
     ENDGAME
-  }
-
-  public boolean playerIsWhite() {
-    return "White".equals(mover);
   }
 }

@@ -61,7 +61,7 @@ class EvalGraph {
     const mid = this.height / 2;
 
     // Gradient definitions, plus the clips that make blackGrad reachable.
-    const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    const defs = svgEl('defs');
     defs.innerHTML = `
       <linearGradient id="whiteGrad" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="#10b981" stop-opacity="0.35"/>
@@ -81,24 +81,15 @@ class EvalGraph {
     this.svg.appendChild(defs);
 
     // Midline (equality = 0.00)
-    const midLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    midLine.setAttribute('x1', '0');
-    midLine.setAttribute('y1', mid);
-    midLine.setAttribute('x2', this.width);
-    midLine.setAttribute('y2', mid);
-    midLine.setAttribute('stroke', 'rgba(255, 255, 255, 0.15)');
-    midLine.setAttribute('stroke-dasharray', '4 4');
-    this.svg.appendChild(midLine);
+    this.svg.appendChild(svgEl('line', {
+      x1: 0, y1: mid, x2: this.width, y2: mid,
+      stroke: 'rgba(255, 255, 255, 0.15)', 'stroke-dasharray': '4 4',
+    }));
 
     if (n === 1) {
       // Only ply 0
       const y0 = this.cpToY(this.plies[0].evalAfterWhiteCp);
-      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      dot.setAttribute('cx', '0');
-      dot.setAttribute('cy', y0);
-      dot.setAttribute('r', '4');
-      dot.setAttribute('fill', '#ffffff');
-      this.svg.appendChild(dot);
+      this.svg.appendChild(svgEl('circle', { cx: 0, cy: y0, r: 4, fill: '#ffffff' }));
       return;
     }
 
@@ -125,21 +116,13 @@ class EvalGraph {
       { clip: 'clipAboveMid', fill: 'url(#whiteGrad)' },
       { clip: 'clipBelowMid', fill: 'url(#blackGrad)' },
     ].forEach((half) => {
-      const areaPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      areaPath.setAttribute('d', areaD);
-      areaPath.setAttribute('fill', half.fill);
-      areaPath.setAttribute('clip-path', `url(#${half.clip})`);
-      this.svg.appendChild(areaPath);
+      this.svg.appendChild(svgEl('path', { d: areaD, fill: half.fill, 'clip-path': `url(#${half.clip})` }));
     });
 
     // Main curve stroke
-    const curve = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    curve.setAttribute('d', pathD);
-    curve.setAttribute('fill', 'none');
-    curve.setAttribute('stroke', '#38bdf8');
-    curve.setAttribute('stroke-width', '2.5');
-    curve.setAttribute('stroke-linecap', 'round');
-    this.svg.appendChild(curve);
+    this.svg.appendChild(svgEl('path', {
+      d: pathD, fill: 'none', stroke: '#38bdf8', 'stroke-width': 2.5, 'stroke-linecap': 'round',
+    }));
 
     // Render Blunder & Mistake Markers. Colour and radius come from the shared
     // severity table, so MISSED_MATE is marked here exactly as the server
@@ -147,17 +130,11 @@ class EvalGraph {
     points.forEach((pt, idx) => {
       const sev = pt.ply.severity;
       if (isCoachable(sev)) {
-        const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('cx', pt.x);
-        circle.setAttribute('cy', pt.y);
-        circle.setAttribute('r', String(severityRadius(sev)));
-        circle.setAttribute('fill', severityColor(sev));
-        circle.setAttribute('stroke', '#ffffff');
-        circle.setAttribute('stroke-width', '1.5');
-        circle.setAttribute('class', 'blunder-marker');
-        circle.dataset.ply = idx;
-
-        const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+        const circle = svgEl('circle', {
+          cx: pt.x, cy: pt.y, r: severityRadius(sev), fill: severityColor(sev),
+          stroke: '#ffffff', 'stroke-width': 1.5,
+        });
+        const title = svgEl('title');
         title.textContent = `Ply ${idx}: ${pt.ply.san || 'Move'} (${sev}) - Eval: ${pt.ply.evalAfterRender}`;
         circle.appendChild(title);
 
@@ -166,26 +143,15 @@ class EvalGraph {
     });
 
     // Scrubber line
-    const scrubber = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    scrubber.setAttribute('class', 'graph-scrubber');
-    scrubber.setAttribute('x1', '0');
-    scrubber.setAttribute('y1', '0');
-    scrubber.setAttribute('x2', '0');
-    scrubber.setAttribute('y2', this.height);
-    scrubber.setAttribute('stroke', '#facc15');
-    scrubber.setAttribute('stroke-width', '2');
-    this.svg.appendChild(scrubber);
+    this.svg.appendChild(svgEl('line', {
+      class: 'graph-scrubber', x1: 0, y1: 0, x2: 0, y2: this.height, stroke: '#facc15', 'stroke-width': 2,
+    }));
 
     // Cursor dot
-    const cursorDot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    cursorDot.setAttribute('class', 'graph-cursor-dot');
-    cursorDot.setAttribute('cx', '0');
-    cursorDot.setAttribute('cy', mid);
-    cursorDot.setAttribute('r', '4.5');
-    cursorDot.setAttribute('fill', '#facc15');
-    cursorDot.setAttribute('stroke', '#0d1117');
-    cursorDot.setAttribute('stroke-width', '1.5');
-    this.svg.appendChild(cursorDot);
+    this.svg.appendChild(svgEl('circle', {
+      class: 'graph-cursor-dot', cx: 0, cy: mid, r: 4.5,
+      fill: '#facc15', stroke: '#0d1117', 'stroke-width': 1.5,
+    }));
 
     this.setCursor(this.currentPly);
   }
@@ -196,8 +162,7 @@ class EvalGraph {
     const handlePointer = (e) => {
       if (!this.plies || this.plies.length <= 1) return;
       const rect = this.svg.getBoundingClientRect();
-      const clientX = e.clientX || (e.touches && e.touches[0] ? e.touches[0].clientX : 0);
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const targetPly = Math.round(ratio * (this.plies.length - 1));
       if (this.onSeek) {
         this.onSeek(targetPly);

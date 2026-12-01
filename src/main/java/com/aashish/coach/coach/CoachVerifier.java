@@ -30,11 +30,10 @@ public class CoachVerifier {
 
   public record Rejected(String reason) implements Verdict {}
 
-  // SAN-ish move tokens: Nf3, exd5, O-O, Qxh7+, e8=Q#. Castling is accepted
-  // with zeros as well as letters, because models write it both ways.
+  // SAN-ish move tokens: Nf3, exd5, O-O, e8=Q. Castling is accepted with zeros
+  // as well as letters, because models write it both ways.
   private static final Pattern MOVE_TOKEN =
-      Pattern.compile(
-          "\\b([0O]-[0O](?:-[0O])?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?)\\b");
+      Pattern.compile("\\b([0O]-[0O](?:-[0O])?|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?)\\b");
 
   private static final Pattern SQUARE = Pattern.compile("[a-h][1-8]");
 
@@ -48,43 +47,44 @@ public class CoachVerifier {
 
     // 1. Every move and square cited must appear in the established facts.
     Set<String> allowed = allowedTokens(facts);
-
-    Matcher m = MOVE_TOKEN.matcher(coaching);
-    while (m.find()) {
-      String raw = m.group(1);
-      String tok = normalize(raw);
-      if (tok.length() < 2) continue;
-      if (!allowed.contains(tok))
-        return new Rejected("cited a move not in the engine line: " + raw);
+    for (String move : movesIn(coaching)) {
+      if (!allowed.contains(move)) return new Rejected("cited a move not in the engine line: " + move);
     }
 
-    // 2. The direction of the claim must match the arithmetic. Scoped per
-    // sentence: "Qb4+ is stronger" is a true statement ABOUT THE ENGINE'S MOVE
-    // and rejecting it -- as a whole-text keyword scan does -- throws away
-    // correct coaching. Only praise that is not attached to the engine's own
-    // recommendation contradicts a measured loss.
+    // 2. The direction of the claim must match the arithmetic. Praise is only
+    // allowed in a sentence that names the engine's move and NOT the move
+    // played: "Qb4+ is stronger" is true on a measured loss. Moves are compared
+    // as whole tokens -- "Re4".contains("e4") must not count as citing e4. A
+    // sentence naming both moves is ambiguous, so it fails closed.
     if (facts.lossCp() > 0) {
       String best = normalize(facts.engineBestSan());
-      String bestUci = normalize(facts.engineBestUci());
+      String played = normalize(facts.sanPlayed());
       for (String sentence : coaching.split("(?<=[.!?])\\s+")) {
         if (!IMPROVEMENT.matcher(sentence).find()) continue;
-        boolean aboutEngineMove =
-            (best != null && !best.isBlank() && sentence.contains(best))
-                || (bestUci != null && !bestUci.isBlank() && sentence.contains(bestUci));
-        if (!aboutEngineMove)
+        List<String> cited = movesIn(sentence);
+        if (!cited.contains(best) || cited.contains(played))
           return new Rejected(
               "claims the move helped; engine measured a loss of " + facts.lossCp() + "cp");
       }
     }
 
     // 3. Named motifs must have been detected, not imagined.
+    String lower = coaching.toLowerCase(Locale.ROOT);
     for (Motif candidate : Motif.values()) {
-      String word = candidate.name().toLowerCase().replace('_', ' ');
-      if (coaching.toLowerCase().contains(word) && !facts.motifs().contains(candidate))
+      String word = candidate.name().toLowerCase(Locale.ROOT).replace('_', ' ');
+      if (lower.contains(word) && !facts.motifs().contains(candidate))
         return new Rejected("claimed motif " + candidate + " that was not detected");
     }
 
     return new Passed();
+  }
+
+  /** Every move token in the text, normalized. */
+  private static List<String> movesIn(String text) {
+    List<String> moves = new ArrayList<>();
+    Matcher m = MOVE_TOKEN.matcher(text);
+    while (m.find()) moves.add(normalize(m.group(1)));
+    return moves;
   }
 
   /**
@@ -95,6 +95,7 @@ public class CoachVerifier {
   private static Set<String> allowedTokens(MoveFacts facts) {
     Set<String> allowed = new HashSet<>();
     List<String> sources = new ArrayList<>(facts.principalVariation());
+    sources.addAll(facts.refutation());
     sources.add(facts.engineBestSan());
     sources.add(facts.engineBestUci());
     sources.add(facts.sanPlayed());

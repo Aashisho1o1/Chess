@@ -98,7 +98,8 @@ class App {
 
     // Keyboard navigation
     window.addEventListener('keydown', (e) => {
-      if (document.activeElement === this.pgnTextarea) return;
+      // Cmd/Ctrl+F is the browser's find, and the modal owns its own keys.
+      if (e.metaKey || e.ctrlKey || e.altKey || this.modalOverlay.classList.contains('open')) return;
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -162,6 +163,7 @@ class App {
       const data = await res.json();
       const pool = data.components && data.components.enginePool;
       const d = pool && pool.details;
+      document.querySelector('.status-dot').classList.toggle('down', !(d && d.engines));
       if (!d) {
         el.textContent = res.ok ? 'Engine ready' : 'Engine unavailable';
         return;
@@ -174,6 +176,7 @@ class App {
       }
     } catch (_) {
       el.textContent = 'Engine standby';
+      document.querySelector('.status-dot').classList.add('down');
     }
   }
 
@@ -184,10 +187,6 @@ class App {
       this.eventSource = null;
     }
 
-    this.plies = [];
-    this.currentPly = 0;
-    this.blunderIndices = [];
-    this.notationTbody.innerHTML = '';
     this.progressBar.style.width = '5%';
     this.progressToast.style.display = 'block';
     this.progressToast.textContent = `Connecting to Stockfish engine (Depth ${depth})...`;
@@ -227,8 +226,10 @@ class App {
       this.blackNameEl.textContent = this.metadata.black || 'Black';
       this.gameResultEl.textContent = this.metadata.result || '*';
 
-      // Ply 0 (starting position)
+      // Reset only now: a PGN that fails to parse leaves the previous game on screen.
       this.plies = [data.ply0];
+      this.currentPly = 0;
+      this.blunderIndices = [];
       this.graph.setData(this.plies, 0);
       this.jumpToPly(0, false);
       this.initNotationRows(this.totalPlies);
@@ -379,9 +380,7 @@ class App {
     const p = this.plies[this.currentPly];
     if (!p) return;
 
-    if (p.bestUci) {
-      this.board.drawArrow(p.bestUci, 'best');
-    }
+    if (p.bestUci) this.board.drawArrow(p.bestUci);
   }
 
   updateEvalBar(p) {
@@ -393,18 +392,9 @@ class App {
 
     this.evalBarFill.style.height = `${clampedPct}%`;
 
-    if (p.terminal) {
-      this.evalWhiteText.textContent = cp > 0 ? '#0' : '';
-      this.evalBlackText.textContent = cp < 0 ? '#0' : '';
-    } else {
-      if (cp >= 0) {
-        this.evalWhiteText.textContent = p.evalAfterRender || '+0.00';
-        this.evalBlackText.textContent = '';
-      } else {
-        this.evalWhiteText.textContent = '';
-        this.evalBlackText.textContent = p.evalAfterRender || '-0.00';
-      }
-    }
+    const text = isCheckmate(p) ? '#' : p.evalAfterRender;
+    this.evalWhiteText.textContent = cp >= 0 ? text : '';
+    this.evalBlackText.textContent = cp < 0 ? text : '';
   }
 
   updateCoachCard(p) {
@@ -413,7 +403,7 @@ class App {
       this.coachSeverityBadge.textContent = 'OPENING';
       this.coachSeverityBadge.className = 'severity-pill sev-BEST';
       this.coachLossValue.textContent = '0 cp';
-      this.coachBestMove.textContent = 'e4 / d4';
+      this.coachBestMove.textContent = '—';
       this.coachMotifsContainer.innerHTML = '';
       this.coachNarrativeText.textContent = 'Initial board position. Game has not yet started.';
       this.coachStatusBadge.textContent = 'Engine Ready';
@@ -428,18 +418,23 @@ class App {
     this.coachLossValue.textContent = formatLoss(p.lossCp);
     this.coachBestMove.textContent = p.bestSan || p.bestUci || '—';
 
-    // Motifs
+    // Motifs as labels, plus one practice link (also shown when no motif was found).
     this.coachMotifsContainer.innerHTML = '';
-    if (p.coaching && p.coaching.motifs && p.coaching.motifs.length > 0) {
-      p.coaching.motifs.forEach((motif) => {
-        const a = document.createElement('a');
-        a.className = 'motif-badge';
-        a.href = p.coaching.practiceUrl || 'https://lichess.org/training/mix';
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        a.innerHTML = `<span>🎯 ${motif.replace('_', ' ')}</span> <span style="font-size:10px;">↗</span>`;
-        this.coachMotifsContainer.appendChild(a);
-      });
+    p.motifs.forEach((motif) => {
+      const badge = document.createElement('span');
+      badge.className = 'motif-badge';
+      // Global regex: replace('_', ' ') would only swap the FIRST underscore.
+      badge.textContent = `🎯 ${motif.replace(/_/g, ' ')}`;
+      this.coachMotifsContainer.appendChild(badge);
+    });
+    if (p.coaching) {
+      const a = document.createElement('a');
+      a.className = 'motif-badge';
+      a.href = p.coaching.practiceUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = 'Practice ↗';
+      this.coachMotifsContainer.appendChild(a);
     }
 
     // Coach narrative
@@ -449,7 +444,9 @@ class App {
       this.coachStatusBadge.className = `coach-badge ${p.coaching.verified ? 'verified' : ''}`;
     } else {
       if (p.terminal) {
-        this.coachNarrativeText.textContent = `Checkmate delivered. ${p.mover} wins the game.`;
+        this.coachNarrativeText.textContent = isCheckmate(p)
+          ? `Checkmate delivered. ${p.mover} wins the game.`
+          : 'Stalemate. The game is drawn.';
       } else if (p.severity === 'BEST') {
         this.coachNarrativeText.textContent = `Accurate move by ${p.mover}. Preserves optimal evaluation.`;
       } else {
@@ -508,6 +505,11 @@ class App {
       this.btnPlay.textContent = '▶';
     }
   }
+}
+
+/** Terminal plies are checkmate or stalemate; SAN marks mate with '#'. */
+function isCheckmate(p) {
+  return p.terminal && p.san.endsWith('#');
 }
 
 // Instantiate on DOM load

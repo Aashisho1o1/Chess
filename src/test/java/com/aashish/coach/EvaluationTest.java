@@ -14,8 +14,8 @@ class EvaluationTest {
 
   @Test
   void mateAndCentipawnsAreNeverCompared() {
-    Evaluation cp = new Evaluation(30, null, "e2e4", "", 16, false);
-    Evaluation mate = new Evaluation(null, 1, "h5f7", "h5f7", 16, false);
+    Evaluation cp = new Evaluation(30, null, "e2e4", "", false);
+    Evaluation mate = new Evaluation(null, 1, "h5f7", "h5f7", false);
 
     // A mate in 1 must dominate any centipawn score, in the right direction.
     assertTrue(mate.comparable() > 50_000);
@@ -24,14 +24,14 @@ class EvaluationTest {
 
   @Test
   void perspectiveFlipsWithSideToMove() {
-    Evaluation e = new Evaluation(150, null, "e2e4", "", 16, false);
+    Evaluation e = new Evaluation(150, null, "e2e4", "", false);
     assertEquals(150, e.white(true)); // white to move: +1.50 for white
     assertEquals(-150, e.white(false)); // black to move: +1.50 for BLACK
   }
 
   @Test
   void terminalPositionIsNotAnEvaluation() {
-    Evaluation end = new Evaluation(null, null, "(none)", "", 0, true);
+    Evaluation end = new Evaluation(null, null, "(none)", "", true);
     assertTrue(end.terminal());
   }
 

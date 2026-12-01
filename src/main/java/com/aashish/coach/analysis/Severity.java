@@ -70,15 +70,4 @@ public enum Severity {
   public boolean worthCoaching() {
     return this == MISTAKE || this == BLUNDER || this == ALLOWS_MATE || this == MISSED_MATE;
   }
-
-  public String glyph() {
-    return switch (this) {
-      case BEST -> "!";
-      case INACCURACY -> "?!";
-      case MISTAKE -> "?";
-      case BLUNDER, ALLOWS_MATE -> "??";
-      case MISSED_MATE -> "?!";
-      default -> "";
-    };
-  }
 }

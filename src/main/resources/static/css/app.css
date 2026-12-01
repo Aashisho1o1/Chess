@@ -135,6 +135,11 @@ header {
   box-shadow: 0 0 8px var(--sev-best);
 }
 
+.status-dot.down {
+  background: var(--sev-blunder);
+  box-shadow: 0 0 8px var(--sev-blunder);
+}
+
 /* Stream Progress Bar */
 .stream-progress-container {
   height: 4px;
@@ -527,7 +532,7 @@ main {
   transition: all 0.15s ease;
 }
 
-.motif-badge:hover {
+a.motif-badge:hover {
   background: rgba(245, 158, 11, 0.25);
   border-color: var(--accent-gold);
   transform: translateY(-1px);

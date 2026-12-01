@@ -16,6 +16,8 @@ engine:
 
 anthropic:
   api-key: ${ANTHROPIC_API_KEY:}
+  # Newer models reject a custom temperature; drop it in CoachService if you change this.
+  model: ${ANTHROPIC_MODEL:claude-sonnet-4-5}
 
 spring:
   application:

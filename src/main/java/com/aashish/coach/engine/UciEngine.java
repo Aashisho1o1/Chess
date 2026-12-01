@@ -2,7 +2,7 @@ package com.aashish.coach.engine;
 
 import java.io.*;
 import java.time.Duration;
-import java.util.*;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -18,7 +18,6 @@ public class UciEngine implements AutoCloseable {
 
   private static final Pattern CP = Pattern.compile("score cp (-?\\d+)");
   private static final Pattern MATE = Pattern.compile("score mate (-?\\d+)");
-  private static final Pattern DEPTH = Pattern.compile("^info depth (\\d+)");
   private static final Pattern PV = Pattern.compile(" pv (.+)$");
 
   private final Process proc;
@@ -31,14 +30,17 @@ public class UciEngine implements AutoCloseable {
     this.proc = new ProcessBuilder(binaryPath).redirectErrorStream(true).start();
     this.in = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream()));
     this.out = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-
-    send("uci");
-    awaitToken("uciok", Duration.ofSeconds(10)); // if this never arrives it is not an engine
-
-    send("setoption name Hash value " + hashMb); // THIS process owns this much RAM
-    send("setoption name Threads value " + threads);
-    send("isready");
-    awaitToken("readyok", Duration.ofSeconds(10));
+    try {
+      send("uci");
+      awaitToken("uciok", Duration.ofSeconds(10)); // if this never arrives it is not an engine
+      send("setoption name Hash value " + hashMb); // THIS process owns this much RAM
+      send("setoption name Threads value " + threads);
+      send("isready");
+      awaitToken("readyok", Duration.ofSeconds(10));
+    } catch (IOException e) {
+      close(); // the process is already running; a failed handshake must not leak it
+      throw e;
+    }
   }
 
   private void send(String cmd) throws IOException {
@@ -48,24 +50,31 @@ public class UciEngine implements AutoCloseable {
   }
 
   /**
-   * Read until a token appears or the deadline passes.
+   * The next line from the engine, or null once the deadline passes.
    * A wedged engine must never wedge the calling thread. This is the reason
    * you cannot just use a blocking readLine() and hope.
    */
+  private String readLine(long deadline) throws IOException {
+    while (System.nanoTime() < deadline) {
+      if (out.ready()) {
+        String line = out.readLine();
+        if (line == null) throw new IOException("engine " + id + " died");
+        return line;
+      }
+      try {
+        Thread.sleep(1);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("engine " + id + ": interrupted");
+      }
+    }
+    return null;
+  }
+
   private void awaitToken(String token, Duration timeout) throws IOException {
     long deadline = System.nanoTime() + timeout.toNanos();
-    while (System.nanoTime() < deadline) {
-      if (!out.ready()) {
-        try {
-          Thread.sleep(1);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          throw new IOException("interrupted waiting for " + token);
-        }
-        continue;
-      }
-      String line = out.readLine();
-      if (line == null) throw new IOException("engine " + id + " died");
+    String line;
+    while ((line = readLine(deadline)) != null) {
       if (line.startsWith(token)) return;
     }
     throw new IOException("engine " + id + " timed out waiting for " + token);
@@ -82,38 +91,19 @@ public class UciEngine implements AutoCloseable {
    */
   public Evaluation analyse(String fen, List<String> movesUci, int depth, Duration timeout)
       throws IOException {
-    StringBuilder position = new StringBuilder("position fen ").append(fen);
-    if (movesUci != null && !movesUci.isEmpty()) {
-      position.append(" moves");
-      for (String m : movesUci) position.append(' ').append(m);
-    }
-    send(position.toString());
+    String moves = movesUci.isEmpty() ? "" : " moves " + String.join(" ", movesUci);
+    send("position fen " + fen + moves);
     send("go depth " + depth);
 
     Integer cp = null, mate = null;
     String pv = "";
-    int d = 0;
-
     long deadline = System.nanoTime() + timeout.toNanos();
-    while (System.nanoTime() < deadline) {
-      if (!out.ready()) {
-        try {
-          Thread.sleep(1);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          break;
-        }
-        continue;
-      }
-      String line = out.readLine();
-      if (line == null) throw new IOException("engine " + id + " died mid-search");
-
+    String line;
+    while ((line = readLine(deadline)) != null) {
       if (line.startsWith("info") && line.contains(" pv ")) {
         Matcher mc = CP.matcher(line);
         Matcher mm = MATE.matcher(line);
-        Matcher md = DEPTH.matcher(line);
         Matcher mp = PV.matcher(line);
-
         // The other unit MUST be invalidated. A stale cp beside a fresh
         // mate score is how a forced mate gets classified as "imprecise".
         if (mc.find()) {
@@ -123,18 +113,15 @@ public class UciEngine implements AutoCloseable {
           mate = Integer.parseInt(mm.group(1));
           cp = null;
         }
-        if (md.find()) d = Integer.parseInt(md.group(1));
         if (mp.find()) pv = mp.group(1);
       } else if (line.startsWith("bestmove")) {
         String best = line.split("\\s+")[1];
         // "(none)" means no legal moves: checkmate or stalemate.
-        // The score fields are meaningless here. Do not compute a loss.
-        boolean terminal = "(none)".equals(best);
-        return new Evaluation(cp, mate, best, pv, d, terminal);
+        return new Evaluation(cp, mate, best, pv, "(none)".equals(best));
       }
     }
-    // Cancellation is a PROTOCOL action. Abandoning the future leaves the
-    // engine searching forever and the process pinned at 100% CPU.
+    // Cancellation is a PROTOCOL action. Abandoning the search leaves the
+    // engine thinking forever and the process pinned at 100% CPU.
     send("stop");
     throw new IOException("engine " + id + " search exceeded " + timeout);
   }

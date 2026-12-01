@@ -1,8 +1,6 @@
 package com.aashish.coach.coach;
 
 import com.aashish.coach.analysis.MoveFacts;
-import com.aashish.coach.analysis.Motif;
-import com.aashish.coach.analysis.Severity;
 import dev.langchain4j.model.anthropic.AnthropicChatModel;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import org.slf4j.Logger;
@@ -11,8 +9,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
 
 /**
  * The coaching layer.
@@ -31,30 +30,26 @@ public class CoachService {
 
   private static final Logger log = LoggerFactory.getLogger(CoachService.class);
 
-  private final ChatLanguageModel model;
+  private final ChatLanguageModel model; // null without an API key: templates only
   private final CoachVerifier verifier;
-  // One CoachService serves every request thread. Plain ints here are a data
-  // race that silently undercounts the one number this layer exists to report.
-  private final AtomicInteger generated = new AtomicInteger();
-  private final AtomicInteger rejected = new AtomicInteger();
 
   public CoachService(
-      @Value("${anthropic.api-key:}") String apiKey, CoachVerifier verifier) {
-    if (apiKey != null && !apiKey.isBlank() && !apiKey.startsWith("${")) {
-      this.model =
-          AnthropicChatModel.builder()
-              .apiKey(apiKey)
-              .modelName("claude-sonnet-4-5")
-              .temperature(0.3) // low: this is explanation, not creative writing
-              .maxTokens(300)
-              // Without this a hung call holds the request thread, and with it
-              // an engine's worth of analysis, for the client's whole patience.
-              .timeout(Duration.ofSeconds(30))
-              .build();
-    } else {
-      this.model = null;
-    }
+      @Value("${anthropic.api-key:}") String apiKey,
+      @Value("${anthropic.model:claude-sonnet-4-5}") String modelName,
+      CoachVerifier verifier) {
     this.verifier = verifier;
+    this.model =
+        apiKey.isBlank()
+            ? null
+            : AnthropicChatModel.builder()
+                .apiKey(apiKey)
+                .modelName(modelName)
+                .temperature(0.3) // low: this is explanation, not creative writing
+                .maxTokens(300)
+                // Without this a hung call holds the request thread, and with it
+                // an engine's worth of analysis, for the client's whole patience.
+                .timeout(Duration.ofSeconds(30))
+                .build();
   }
 
   public record Coaching(String text, boolean verified, String practiceUrl) {}
@@ -66,40 +61,23 @@ public class CoachService {
             .map(m -> "https://lichess.org/training/" + m.trainingSlug())
             .orElse("https://lichess.org/training/mix");
 
-    if (model == null) {
-      return new Coaching(template(f), false, practiceUrl);
-    }
+    if (model == null) return new Coaching(template(f), false, practiceUrl);
 
-    String prompt = buildPrompt(f, playerRating);
     String raw;
     try {
-      raw = model.generate(prompt);
-      generated.incrementAndGet();
+      raw = model.generate(buildPrompt(f, playerRating));
     } catch (Exception e) {
       log.warn("coaching model call failed for ply {}: {}", f.ply(), e.toString());
       return new Coaching(template(f), false, practiceUrl);
     }
-
-    CoachVerifier.Verdict v = verifier.verify(raw, f);
-    if (v instanceof CoachVerifier.Rejected r) {
-      rejected.incrementAndGet();
+    if (verifier.verify(raw, f) instanceof CoachVerifier.Rejected r) {
       log.info("coaching rejected for ply {} ({}): {}", f.ply(), f.sanPlayed(), r.reason());
       return new Coaching(template(f), false, practiceUrl);
     }
     return new Coaching(raw.trim(), true, practiceUrl);
   }
 
-  private String buildPrompt(MoveFacts f, int rating) {
-    String motifList =
-        f.motifs().isEmpty()
-            ? "none detected"
-            : String.join(", ", f.motifs().stream().map(Enum::name).toList());
-
-    String line =
-        String.join(
-            " ",
-            f.principalVariation().subList(0, Math.min(6, f.principalVariation().size())));
-
+  private static String buildPrompt(MoveFacts f, int rating) {
     return """
         You are explaining one chess move to a player rated %d.
         These facts are established by a chess engine. You may not contradict them
@@ -109,14 +87,16 @@ public class CoachService {
         engine prefers: %s
         evaluation swing: %s
         classification: %s
-        forced continuation after the engine's move (SAN): %s
+        engine's best line, starting with its preferred move (SAN): %s
+        opponent's best reply line after the move played (SAN): %s
         tactical motifs detected: %s
         game phase: %s
 
-        Write at most three sentences explaining why the engine prefers its move.
-        Refer only to moves and motifs listed above. Do not invent a tactic, a
-        piece, or a square that is not in the facts. If the facts are not sufficient
-        to explain the reason, say so plainly instead of guessing.
+        Write at most three sentences explaining what the move played allows and
+        why the engine prefers its move. Refer only to moves and motifs listed
+        above. Do not invent a tactic, a piece, or a square that is not in the
+        facts. If the facts are not sufficient to explain the reason, say so
+        plainly instead of guessing.
 
         Be encouraging but do not soften the assessment. This player wants to
         improve, not be comforted.
@@ -127,8 +107,9 @@ public class CoachService {
             f.engineBestSan(),
             describeSwing(f.lossCp()),
             f.severity(),
-            line,
-            motifList,
+            firstMoves(f.principalVariation(), 6),
+            firstMoves(f.refutation(), 6),
+            f.motifs().isEmpty() ? "none detected" : motifNames(f),
             f.phase());
   }
 
@@ -139,11 +120,11 @@ public class CoachService {
    */
   private static String describeSwing(int lossCp) {
     if (Math.abs(lossCp) >= 50_000) return "a forced mate enters the position";
-    return String.format("%.2f pawns against the player", lossCp / 100.0);
+    return String.format(Locale.ROOT, "%.2f pawns against the player", lossCp / 100.0);
   }
 
   /** The fallback. Correct by construction, dull by design. */
-  private String template(MoveFacts f) {
+  private static String template(MoveFacts f) {
     String sev =
         switch (f.severity()) {
           case ALLOWS_MATE -> "allows a forced mate";
@@ -152,35 +133,26 @@ public class CoachService {
           case MISTAKE -> "gives up a significant advantage";
           default -> "is not the strongest move";
         };
-
-    String motif =
-        f.motifs().isEmpty()
-            ? ""
-            : " The engine's line involves a "
-                + f.motifs().iterator().next().name().toLowerCase().replace('_', ' ')
-                + ".";
-
-    return "%s %s. The engine prefers %s, with the continuation %s.%s"
-        .formatted(
-            f.sanPlayed(),
-            sev,
-            f.engineBestSan(),
-            String.join(
-                " ",
-                f.principalVariation().subList(0, Math.min(4, f.principalVariation().size()))),
-            motif);
+    String text = f.sanPlayed() + " " + sev + ". The engine prefers " + f.engineBestSan();
+    if (!f.principalVariation().isEmpty()) {
+      text += ", with the line " + firstMoves(f.principalVariation(), 4);
+    }
+    text += ".";
+    if (!f.refutation().isEmpty()) {
+      text += " The strongest reply to " + f.sanPlayed() + " is " + f.refutation().get(0) + ".";
+    }
+    if (!f.motifs().isEmpty()) text += " Motifs: " + motifNames(f) + ".";
+    return text;
   }
 
-  public double rejectionRate() {
-    int total = generated.get();
-    return total == 0 ? 0 : (double) rejected.get() / total;
+  private static String firstMoves(List<String> line, int n) {
+    return String.join(" ", line.subList(0, Math.min(n, line.size())));
   }
 
-  public int generatedCount() {
-    return generated.get();
-  }
-
-  public int rejectedCount() {
-    return rejected.get();
+  /** HANGING_PIECE -> "hanging piece" */
+  private static String motifNames(MoveFacts f) {
+    return f.motifs().stream()
+        .map(m -> m.name().toLowerCase(Locale.ROOT).replace('_', ' '))
+        .collect(Collectors.joining(", "));
   }
 }

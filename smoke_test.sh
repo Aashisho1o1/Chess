@@ -38,8 +38,7 @@ import json
 d = json.load(open('/tmp/cc_opera.json'))
 plies = d['plies']
 
-assert d['plyCount'] == 33, f"expected 33 moves, got {d['plyCount']}"
-assert len(plies) == 34, f"plies must carry the start position too, got {len(plies)}"
+assert len(plies) == 34, f"expected the start position + 33 moves, got {len(plies)}"
 assert d['gameMetadata']['white'] == 'Paul Morphy', d['gameMetadata']
 assert d['gameMetadata']['result'] == '1-0', d['gameMetadata']
 
@@ -47,7 +46,7 @@ by_san = {p['san']: p for p in plies[1:]}
 
 # Castling is not a fault. The rights detector used to fire on O-O-O itself.
 castle = by_san['O-O-O']
-assert 'LOSES_CASTLING' not in (castle['coaching']['motifs'] if castle['coaching'] else []), castle
+assert 'LOSES_CASTLING' not in castle['motifs'], castle
 
 # The game ends in mate, and the mating move is never a mistake.
 last = plies[-1]
@@ -61,22 +60,34 @@ assert pv and not all(len(m) == 4 and m[0].islower() and m[1].isdigit() for m in
     f"principal variation looks like UCI, not SAN: {pv}"
 
 # Every coached move carries an explanation and a practice link.
-for b in d['blunders']:
-    assert b['coachExplanation'], f"blunder without explanation: {b['ply']}"
-    assert b['practiceResource'], f"blunder without practice link: {b['ply']}"
+coached = [p for p in plies[1:] if p['coaching']]
+for p in coached:
+    assert p['coaching']['text'], f"coached move without explanation: {p['ply']}"
+    assert p['coaching']['practiceUrl'], f"coached move without practice link: {p['ply']}"
 
 sev = {}
 for p in plies[1:]:
     sev[p['severity']] = sev.get(p['severity'], 0) + 1
-print(f"   {d['plyCount']} plies in {d['elapsedMs']}ms, {len(d['blunders'])} coached")
+print(f"   {len(plies) - 1} plies in {d['elapsedMs']}ms, {len(coached)} coached")
 print(f"   severities: {sev}")
 PY
 
+echo "-- stalemate is not checkmate"
+# Qf7 stalemates where Qf8# mated: throwing away a win must not grade as BEST.
+curl -sf -X POST "$BASE/api/v1/analyse" -H 'Content-Type: application/json' -d '{"pgn":"[FEN \"7k/8/6K1/8/8/8/8/5Q2 w - - 0 1\"]\n\n1. Qf7 1/2-1/2","depth":12,"coaching":false}' \
+  | python3 -c 'import sys,json; p=json.load(sys.stdin)["plies"][1]; assert p["severity"]=="MISSED_MATE" and p["terminal"], p; print("   Qf7 stalemate graded", p["severity"])'
+
 echo "-- input validation"
-code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/analyse" \
-  -H 'Content-Type: application/json' -d '{"pgn":"1.e4","depth":99}')
-[ "$code" = "400" ] || { echo "   FAIL: depth=99 returned $code, expected 400"; exit 1; }
-echo "   depth=99 rejected with 400"
+expect() { # expect <code> <label> <curl args...>
+  local want=$1 label=$2; shift 2
+  code=$(curl -s -o /dev/null -w '%{http_code}' "$@")
+  [ "$code" = "$want" ] || { echo "   FAIL: $label returned $code, expected $want"; exit 1; }
+  echo "   $label -> $code"
+}
+expect 400 "depth=99" -X POST "$BASE/api/v1/analyse" -H 'Content-Type: application/json' -d '{"pgn":"1.e4","depth":99}'
+expect 400 "bad SAN" -X POST "$BASE/api/v1/analyse" -H 'Content-Type: application/json' -d '{"pgn":"1. e4 e9","depth":8}'
+expect 400 "depth=abc" "$BASE/api/v1/analyse/stream?pgn=1.e4&depth=abc"
+expect 415 "text/plain body" -X POST "$BASE/api/v1/analyse" -H 'Content-Type: text/plain' -d 'x'
 
 echo "-- streaming session"
 SID=$(curl -sf -X POST "$BASE/api/v1/analyse/session" \

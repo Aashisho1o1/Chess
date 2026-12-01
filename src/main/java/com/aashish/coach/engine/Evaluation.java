@@ -1,5 +1,7 @@
 package com.aashish.coach.engine;
 
+import java.util.Locale;
+
 /**
  * One engine evaluation of one position.
  *
@@ -12,13 +14,7 @@ package com.aashish.coach.engine;
  * 3. terminal means the engine replied "bestmove (none)" -- there are no legal
  *    moves, the game is over, and the score field is meaningless.
  */
-public record Evaluation(
-    Integer cp,
-    Integer mateIn,
-    String bestMove,
-    String pv,
-    int depth,
-    boolean terminal) {
+public record Evaluation(Integer cp, Integer mateIn, String bestMove, String pv, boolean terminal) {
 
   public static final int MATE_BASE = 100_000;
 
@@ -36,16 +32,12 @@ public record Evaluation(
     return whiteToMove ? comparable() : -comparable();
   }
 
-  public boolean isMate() {
-    return mateIn != null;
-  }
-
-  /** "+1.35", "#3", "#-2" */
+  /** "+1.35", "#3", "#-2". Locale.ROOT, or a German JVM prints "+1,35". */
   public static String render(int whiteCp) {
     if (Math.abs(whiteCp) >= 50_000) {
       int m = Math.max(1, (MATE_BASE - Math.abs(whiteCp)) / 100);
       return (whiteCp > 0 ? "#" : "#-") + m;
     }
-    return String.format("%+.2f", whiteCp / 100.0);
+    return String.format(Locale.ROOT, "%+.2f", whiteCp / 100.0);
   }
 }

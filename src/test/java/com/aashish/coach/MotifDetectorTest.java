@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * These exist because LOSES_CASTLING shipped wrong in three separate ways and
- * nothing in the suite could see it. Every case below failed before the fix.
+ * nothing in the suite could see it. Every castling case below failed before the fix.
  */
 class MotifDetectorTest {
 
@@ -41,7 +41,7 @@ class MotifDetectorTest {
   }
 
   private Set<Motif> detect(String fen, String uci) {
-    return detector.detect(fen, after(fen, uci), uci, uci, "");
+    return detector.detect(fen, after(fen, uci), uci, "");
   }
 
   @Test
@@ -94,7 +94,7 @@ class MotifDetectorTest {
     // The board-only motif must not be gated behind a principal variation.
     Set<Motif> found =
         detector.detect(
-            BOTH_SIDES_FULL_RIGHTS, after(BOTH_SIDES_FULL_RIGHTS, "a1b1"), "a1b1", "a1b1", null);
+            BOTH_SIDES_FULL_RIGHTS, after(BOTH_SIDES_FULL_RIGHTS, "a1b1"), "a1b1", null);
     assertTrue(found.contains(Motif.LOSES_CASTLING));
   }
 
@@ -104,7 +104,7 @@ class MotifDetectorTest {
     // king shut in by its own pawns on its own back rank.
     String fenBefore = "6k1/5ppp/8/8/8/8/8/Rn5K b - - 0 1";
     String uci = "b1c3";
-    Set<Motif> found = detector.detect(fenBefore, after(fenBefore, uci), uci, uci, "a1a8");
+    Set<Motif> found = detector.detect(fenBefore, after(fenBefore, uci), uci, "a1a8");
     assertTrue(found.contains(Motif.BACK_RANK), "expected BACK_RANK, got " + found);
   }
 
@@ -113,7 +113,16 @@ class MotifDetectorTest {
     // Black plays Ne5xd3??, and the d3 knight is simply taken by the c2 pawn.
     String fenBefore = "4k3/8/8/4n3/8/3B4/2P5/4K3 b - - 0 1";
     String uci = "e5d3";
-    Set<Motif> found = detector.detect(fenBefore, after(fenBefore, uci), uci, uci, "c2d3");
+    Set<Motif> found = detector.detect(fenBefore, after(fenBefore, uci), uci, "c2d3");
     assertTrue(found.contains(Motif.HANGING_PIECE), "expected HANGING_PIECE, got " + found);
+  }
+
+  @Test
+  void forkIsProvenByTheRefutation() {
+    // Black plays a quiet pawn move; White's refutation Nc7+ hits king and rook.
+    String fenBefore = "r3k3/7p/8/1N6/8/8/8/4K3 b - - 0 1";
+    String uci = "h7h6";
+    Set<Motif> found = detector.detect(fenBefore, after(fenBefore, uci), uci, "b5c7");
+    assertTrue(found.contains(Motif.FORK), "expected FORK, got " + found);
   }
 }

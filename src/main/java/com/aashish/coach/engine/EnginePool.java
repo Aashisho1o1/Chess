@@ -77,7 +77,7 @@ public class EnginePool implements AutoCloseable {
     if (e == null) throw new TimeoutException("no engine available after 30s");
     try {
       T result = work.apply(e);
-      if (e.healthy()) idle.put(e);
+      if (e.healthy()) idle.offer(e); // never full: at most poolSize engines exist
       else replace(e);
       return result;
     } catch (IOException | RuntimeException ex) {
@@ -91,9 +91,8 @@ public class EnginePool implements AutoCloseable {
     dead.close();
     int n = restarts.incrementAndGet();
     try {
-      idle.put(new UciEngine(binary, hashMb, threads, "engine-r" + n));
-    } catch (IOException | InterruptedException ex) {
-      if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+      idle.offer(new UciEngine(binary, hashMb, threads, "engine-r" + n));
+    } catch (IOException ex) {
       int remaining = live.decrementAndGet();
       log.error(
           "engine restart failed, pool is now {} of {} engines: {}", remaining, poolSize, ex.toString());

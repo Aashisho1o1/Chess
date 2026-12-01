@@ -10,10 +10,9 @@ import com.github.bhlangonijr.chesslib.move.MoveList;
 import com.github.bhlangonijr.chesslib.pgn.PgnHolder;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
-import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
+import java.util.function.Consumer;
 
 /**
  * PGN in, per-ply analysis out.
@@ -51,18 +50,16 @@ public class PgnAnalysisService {
     this.motifs = motifs;
   }
 
+  /** The PGN could not be read. The message is written for the user and safe to show. */
+  public static class InvalidPgnException extends RuntimeException {
+    InvalidPgnException(String message) {
+      super(message);
+    }
+  }
+
   @FunctionalInterface
   public interface GameInitListener {
     void onInit(Map<String, String> headers, String initialFen, int initialEvalWhiteCp, int totalPlies);
-  }
-
-  /**
-   * Called once per analysed ply. Throwing from here ABORTS the analysis, which
-   * is how a disconnected client stops work that nobody is waiting for any more.
-   */
-  @FunctionalInterface
-  public interface PlyConsumer {
-    void accept(MoveFacts facts, int currentPly, int totalPlies);
   }
 
   public record GameReport(
@@ -70,132 +67,98 @@ public class PgnAnalysisService {
       String initialFen,
       int initialEvalWhiteCp,
       List<MoveFacts> plies,
-      int cacheHits,
-      long elapsedMs) {
-
-    public List<MoveFacts> coachable() {
-      return plies.stream().filter(p -> p.severity().worthCoaching()).toList();
-    }
-  }
+      long elapsedMs) {}
 
   public GameReport analyse(String pgnText, int depth) throws Exception {
     return analyse(pgnText, depth, null, null);
   }
 
-  public GameReport analyse(String pgnText, int depth, PlyConsumer onPly) throws Exception {
-    return analyse(pgnText, depth, null, onPly);
-  }
-
-  public GameReport analyse(String pgnText, int depth, GameInitListener onInit, PlyConsumer onPly) throws Exception {
+  /**
+   * @param onPly called once per analysed ply. Throwing from it ABORTS the
+   *     analysis, which is how a disconnected client stops work that nobody is
+   *     waiting for any more.
+   */
+  public GameReport analyse(
+      String pgnText, int depth, GameInitListener onInit, Consumer<MoveFacts> onPly)
+      throws Exception {
     long t0 = System.nanoTime();
 
     Game game = parse(pgnText);
-    game.loadMoveText();
     MoveList moves = game.getHalfMoves();
+    String[] sans = moves.toSanArray();
 
     Map<String, String> headers = new LinkedHashMap<>();
-    headers.put("white", game.getWhitePlayer() == null ? "?" : game.getWhitePlayer().getName());
-    headers.put("black", game.getBlackPlayer() == null ? "?" : game.getBlackPlayer().getName());
-    headers.put(
-        "result",
-        game.getResult() == null ? "*" : game.getResult().getDescription());
+    headers.put("white", game.getWhitePlayer().getName());
+    headers.put("black", game.getBlackPlayer().getName());
+    headers.put("result", game.getResult().getDescription());
 
-    // A PGN may start from a set-up position. Replaying its moves from the
-    // standard start silently produces a confident analysis of a different game.
+    // A PGN may start from a set-up position ([FEN] tag). Replaying its moves
+    // from the standard start silently produces a confident analysis of a
+    // different game. getStartFen() is the [FEN] tag, or the standard start.
     Board board = new Board();
-    String startFen = startingFen(game, moves);
-    if (startFen != null) board.loadFromFen(startFen);
+    board.loadFromFen(moves.getStartFen());
     String initialFen = board.getFen();
 
     List<MoveFacts> out = new ArrayList<>();
     List<String> history = new ArrayList<>(); // UCI moves played so far, for the engine
-    int[] hits = {0};
 
-    Evaluation before = evaluate(initialFen, history, depth, hits);
-    boolean whiteStarts = board.getSideToMove() == Side.WHITE;
-    int initialEvalWhiteCp = before.white(whiteStarts);
-    int ply = 0;
+    Evaluation before = evaluate(initialFen, history, depth);
+    int initialEvalWhiteCp = before.white(board.getSideToMove() == Side.WHITE);
+    if (onInit != null) onInit.onInit(headers, initialFen, initialEvalWhiteCp, moves.size());
 
-    if (onInit != null) {
-      onInit.onInit(headers, initialFen, initialEvalWhiteCp, moves.size());
-    }
-
-    for (Move move : moves) {
-      ply++;
+    for (int i = 0; i < moves.size(); i++) {
+      Move move = moves.get(i);
       boolean whiteToMove = board.getSideToMove() == Side.WHITE;
       String fenBefore = board.getFen();
-      String sanPlayed = moveToSan(board, move);
       String uciPlayed = move.toString(); // e.g. "f6d7"
       String bestUci = before.bestMove();
-      String bestSan = sanOfUci(board, bestUci);
-      // The PV is converted to SAN HERE, against the position it belongs to.
+      // Lines are converted to SAN HERE, against the position they belong to.
       // Everything downstream -- the prompt and the verifier's allowed set --
       // then speaks one notation. Mixing UCI facts with SAN prose is what makes
       // a faithfulness check unable to tell a citation from a hallucination.
-      List<String> pvSan = pvToSan(board, before.pv());
-      // Phase is a property of the position the move was PLAYED in, not of the
-      // position it produced.
+      String bestSan = toSan(fenBefore, bestUci).stream().findFirst().orElse(bestUci);
+      List<String> bestLine = toSan(fenBefore, before.pv());
+      // Phase belongs to the position the move was PLAYED in.
       MoveFacts.GamePhase phase = phaseOf(board);
 
       board.doMove(move);
       history.add(uciPlayed);
       String fenAfter = board.getFen();
-      Evaluation after = evaluate(initialFen, history, depth, hits);
-
-      if (after.terminal()) {
-        // Checkmate or stalemate. There is no "loss" to compute here;
-        // the move that delivered mate is by definition not a mistake.
-        int terminalEval = board.isMated() ? (whiteToMove ? Evaluation.MATE_BASE : -Evaluation.MATE_BASE) : 0;
-        MoveFacts terminalFact =
-            new MoveFacts(
-                ply,
-                whiteToMove ? "White" : "Black",
-                sanPlayed,
-                uciPlayed,
-                fenBefore,
-                fenAfter,
-                before.white(whiteToMove),
-                terminalEval,
-                0,
-                Severity.BEST,
-                bestUci,
-                bestSan,
-                List.of(),
-                Set.of(),
-                phase,
-                true);
-        out.add(terminalFact);
-        if (onPly != null) {
-          onPly.accept(terminalFact, ply, moves.size());
-        }
-        break;
-      }
+      Evaluation after = evaluate(initialFen, history, depth);
 
       int beforeW = before.white(whiteToMove);
-      int afterW = after.white(!whiteToMove); // side to move has flipped
-      int loss = whiteToMove ? (beforeW - afterW) : (afterW - beforeW);
+      int afterW;
+      int loss;
+      Severity sev;
+      if (board.isMated()) {
+        // The move that delivers mate is by definition not a mistake, and the
+        // engine's score of a mated position is meaningless. Stalemate is NOT
+        // special-cased: it scores 0 like any draw, so stalemating away a won
+        // position is reported for what it is.
+        afterW = whiteToMove ? Evaluation.MATE_BASE : -Evaluation.MATE_BASE;
+        loss = 0;
+        sev = Severity.BEST;
+      } else {
+        afterW = after.white(!whiteToMove); // side to move has flipped
+        // Asymmetric on purpose: both operands are in White's frame, and a bad
+        // BLACK move RAISES the White-frame eval. See AGENTS.md §5.3.
+        loss = whiteToMove ? (beforeW - afterW) : (afterW - beforeW);
+        // Mate distances from the MOVER's point of view. "before" already is
+        // (the mover is to move there); "after" is the opponent's, so it flips.
+        Integer moverMateBefore = before.mateIn();
+        Integer moverMateAfter = after.mateIn() == null ? null : -after.mateIn();
+        sev = Severity.classify(loss, uciPlayed.equals(bestUci), moverMateBefore, moverMateAfter);
+      }
 
-      // Mate scores, expressed from the MOVER's point of view in both
-      // positions. "before" is already the mover's view because the mover is
-      // the side to move there; "after" is the OPPONENT's view, so it flips.
-      Integer moverMateBefore = before.mateIn();
-      Integer moverMateAfter = after.mateIn() == null ? null : -after.mateIn();
-
-      Severity sev =
-          Severity.classify(loss, uciPlayed.equals(bestUci), moverMateBefore, moverMateAfter);
-
+      // The detector replays the engine's refutation, so it gets the raw UCI line.
       Set<Motif> found =
-          sev.worthCoaching()
-              // The detector replays the engine's refutation, so it needs the
-              // raw UCI line from the position after the move.
-              ? motifs.detect(fenBefore, fenAfter, uciPlayed, bestUci, after.pv())
-              : Set.of();
+          sev.worthCoaching() ? motifs.detect(fenBefore, fenAfter, uciPlayed, after.pv()) : Set.of();
 
       MoveFacts fact =
           new MoveFacts(
-              ply,
+              i + 1,
               whiteToMove ? "White" : "Black",
-              sanPlayed,
+              sans[i],
               uciPlayed,
               fenBefore,
               fenAfter,
@@ -205,65 +168,57 @@ public class PgnAnalysisService {
               sev,
               bestUci,
               bestSan,
-              pvSan,
+              bestLine,
+              toSan(fenAfter, after.pv()),
               found,
               phase,
-              false);
+              after.terminal());
       out.add(fact);
-      if (onPly != null) {
-        onPly.accept(fact, ply, moves.size());
-      }
-
+      if (onPly != null) onPly.accept(fact);
       before = after;
     }
 
-    return new GameReport(headers, initialFen, initialEvalWhiteCp, out, hits[0], (System.nanoTime() - t0) / 1_000_000);
+    return new GameReport(
+        headers, initialFen, initialEvalWhiteCp, out, (System.nanoTime() - t0) / 1_000_000);
   }
 
-  /** chesslib's PgnHolder reads from a file, so the pasted text goes to a temp file. */
-  private static Game parse(String pgnText) throws IOException {
-    String content = pgnText.trim();
-    if (!content.contains("[")) {
-      content = "[Event \"Casual Game\"]\n[White \"?\"]\n[Black \"?\"]\n[Result \"*\"]\n\n" + content;
+  /**
+   * Pasted text to a chesslib Game, entirely in memory. chesslib 1.3.3 is
+   * picky in two ways that real pastes trip over:
+   *
+   * 1. It needs [Event], [White] and [Black] tags, with White/Black AFTER
+   *    Event (a second [Event] starts a new game). A later tag overrides an
+   *    earlier one, so defaults go right after the user's own [Event].
+   * 2. Without a result token at the end it silently drops every move.
+   */
+  static Game parse(String pgnText) {
+    String text = pgnText.trim();
+    String players = "[White \"?\"]\n[Black \"?\"]\n";
+    int event = text.indexOf("[Event ");
+    if (event < 0) {
+      // Bare movetext also needs the blank line that ends a tag section.
+      text = "[Event \"?\"]\n" + players + (text.startsWith("[") ? "" : "\n") + text;
+    } else {
+      int lineEnd = text.indexOf('\n', event) + 1;
+      text = text.substring(0, lineEnd) + players + text.substring(lineEnd);
     }
-    if (!content.endsWith("*") && !content.endsWith("1-0") && !content.endsWith("0-1") && !content.endsWith("1/2-1/2")) {
-      content = content + " *";
-    }
+    if (!text.matches("(?s).*(\\*|1-0|0-1|1/2-1/2)$")) text += " *";
 
-    Path tmp = Files.createTempFile("game", ".pgn");
+    PgnHolder holder = new PgnHolder(null);
     try {
-      Files.writeString(tmp, content);
-      PgnHolder holder = new PgnHolder(tmp.toString());
-      try {
-        holder.loadPgn();
-      } catch (Exception e) {
-        throw new IllegalArgumentException("Invalid PGN: " + e.getMessage());
-      }
-      if (holder.getGames().isEmpty()) throw new IllegalArgumentException("no game found in PGN");
-      return holder.getGames().get(0);
-    } finally {
-      // Not in the happy path only: loadMoveText and every other failure below
-      // used to leak the file.
-      Files.deleteIfExists(tmp);
+      holder.loadPgn(text); // also replays the moves, so bad SAN fails here
+    } catch (Exception e) {
+      // chesslib's message can be an internal NPE; never show it to the user.
+      throw new InvalidPgnException("Invalid PGN: the moves could not be read");
     }
+    if (holder.getGames().isEmpty()) throw new InvalidPgnException("No game found in the PGN");
+    return holder.getGames().get(0);
   }
 
-  /** The [FEN] tag if the game is a set-up position, else null for the standard start. */
-  private static String startingFen(Game game, MoveList moves) {
-    String fen = game.getFen();
-    if (fen == null || fen.isBlank()) fen = moves == null ? null : moves.getStartFen();
-    if (fen == null || fen.isBlank()) return null;
-    return fen.trim();
-  }
-
-  private Evaluation evaluate(String startFen, List<String> history, int depth, int[] hits)
-      throws Exception {
+  private Evaluation evaluate(String startFen, List<String> history, int depth) throws Exception {
     String key = startFen + "|" + String.join(" ", history) + "|" + depth;
     Evaluation cached = cache.get(key);
-    if (cached != null) {
-      hits[0]++;
-      return cached;
-    }
+    if (cached != null) return cached;
     List<String> movesUci = List.copyOf(history);
     Evaluation e =
         pool.withEngine(en -> en.analyse(startFen, movesUci, depth, Duration.ofSeconds(30)));
@@ -271,46 +226,16 @@ public class PgnAnalysisService {
     return e;
   }
 
-  private static String moveToSan(Board board, Move move) {
-    MoveList one = new MoveList(board.getFen());
-    one.add(move);
-    String[] san = one.toSanArray();
-    return san.length > 0 ? san[0] : move.toString();
-  }
-
-  private static String sanOfUci(Board board, String uci) {
-    if (uci == null || uci.length() < 4 || "(none)".equals(uci)) return uci;
+  /** Space-separated UCI moves played from fen, as SAN ("e2e4 e7e5" -> [e4, e5]). */
+  static List<String> toSan(String fen, String uciMoves) {
+    if (uciMoves == null || uciMoves.isBlank() || "(none)".equals(uciMoves)) return List.of();
     try {
-      Board copy = board.clone();
-      for (Move m : copy.legalMoves())
-        if (m.toString().equals(uci)) return moveToSan(copy, m);
-    } catch (Exception ignored) {
+      MoveList line = new MoveList(fen);
+      line.loadFromText(uciMoves);
+      return List.of(line.toSanArray());
+    } catch (RuntimeException e) {
+      return List.of(); // an unreplayable line is dropped, never guessed at
     }
-    return uci;
-  }
-
-  /** Replay a UCI principal variation from {@code from}, rendering each move as SAN. */
-  private static List<String> pvToSan(Board from, String pv) {
-    if (pv == null || pv.isBlank()) return List.of();
-    List<String> san = new ArrayList<>();
-    try {
-      Board b = from.clone();
-      for (String uci : pv.trim().split("\\s+")) {
-        Move found = null;
-        for (Move m : b.legalMoves()) {
-          if (m.toString().equals(uci)) {
-            found = m;
-            break;
-          }
-        }
-        if (found == null) break; // engine lines can outrun what we can replay
-        san.add(moveToSan(b, found));
-        b.doMove(found);
-      }
-    } catch (Exception ignored) {
-      // A partial line is still true. An exception here must not fail a game.
-    }
-    return List.copyOf(san);
   }
 
   private static MoveFacts.GamePhase phaseOf(Board board) {

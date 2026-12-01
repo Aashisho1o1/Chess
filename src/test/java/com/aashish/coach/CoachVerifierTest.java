@@ -35,8 +35,10 @@ class CoachVerifierTest {
             "e7b4",
             "Qb4+",
             List.of("Qb4+", "Nc3", "Qxb3", "axb3"),
+            List.of("Bxb5+"),
             Set.of(Motif.HANGING_PIECE),
-            MoveFacts.GamePhase.MIDDLEGAME);
+            MoveFacts.GamePhase.MIDDLEGAME,
+            false);
   }
 
   @Test
@@ -96,5 +98,35 @@ class CoachVerifierTest {
     CoachVerifier.Verdict verdict = verifier.verify(text, sampleFacts);
     assertInstanceOf(CoachVerifier.Rejected.class, verdict);
     assertTrue(((CoachVerifier.Rejected) verdict).reason().contains("claimed motif FORK that was not detected"));
+  }
+
+  /** Facts that differ only in the two moves the praise check compares. */
+  private static MoveFacts lossWith(String played, String best) {
+    return new MoveFacts(
+        20, "White", played, "", "", "", 0, -187, 187, Severity.MISTAKE, "", best,
+        List.of(best), List.of(), Set.of(), MoveFacts.GamePhase.MIDDLEGAME, false);
+  }
+
+  @Test
+  void aMoveThatMerelyContainsTheBestMoveIsNotIt() {
+    // "Re4".contains("e4") is true; as whole tokens they are different moves.
+    assertInstanceOf(CoachVerifier.Rejected.class, verifier.verify("Re4 is a good move.", lossWith("Re4", "e4")));
+  }
+
+  @Test
+  void praiseInASentenceNamingBothMovesIsRejected() {
+    String text = "cxb5 is a good move, but Qb4+ is stronger.";
+    assertInstanceOf(CoachVerifier.Rejected.class, verifier.verify(text, sampleFacts));
+  }
+
+  @Test
+  void castlingWrittenWithZerosStillCountsAsTheEngineMove() {
+    assertInstanceOf(CoachVerifier.Passed.class, verifier.verify("0-0 is stronger.", lossWith("h3", "O-O")));
+  }
+
+  @Test
+  void theRefutationMayBeCited() {
+    String text = "After cxb5 the reply Bxb5+ wins back the pawn with check.";
+    assertInstanceOf(CoachVerifier.Passed.class, verifier.verify(text, sampleFacts));
   }
 }
